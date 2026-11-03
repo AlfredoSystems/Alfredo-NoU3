@@ -36,9 +36,12 @@ void setup() {
 }
 
 void loop() {
+    // PestoLink drops terminal lines sent within 200 ms of the previous
+    // one, so print no faster than that.
     static unsigned long lastPrintTime = 0;
-    if (lastPrintTime + 100 < millis()){
-        Serial.printf("gyro yaw (radians): %.3f\r\n",  NoU3.yaw );
+    if (lastPrintTime + 250 < millis()){
+        PestoLink.printfTerminal("gyro yaw (radians): %.3f", NoU3.yaw);
+        Serial.printf("gyro yaw (radians): %.3f\r\n", NoU3.yaw);
         lastPrintTime = millis();
     }
 

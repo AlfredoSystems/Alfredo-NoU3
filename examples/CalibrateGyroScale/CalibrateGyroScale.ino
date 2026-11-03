@@ -9,7 +9,8 @@
   temperature, so once is enough.
 
   How: connect with PestoLink and follow the prompts. Set the robot on a
-  start mark, press BOOT, spin it 5 full turns in place, set it back
+  start mark, press BOOT (or PestoLink gamepad button 0 - handy when the
+  robot runs on battery), spin it 5 full turns in place, set it back
   EXACTLY on the mark, and hold still - the sketch notices the rest and
   finishes on its own. It detects which gyro axis you spun (mount your
   NoU3 any way you like), computes the scale, and saves it to flash -
@@ -84,9 +85,27 @@ bool bootPressed() {
   return false;
 }
 
-void waitForBoot() {
+// Edge detect for PestoLink gamepad button 0: a remote BOOT, handy when the
+// robot is across the room on battery. Call it often, like bootPressed().
+bool pestoButton0Pressed() {
+  static bool lastHeld = false;
+  bool held = PestoLink.isConnected() && PestoLink.buttonHeld(0);
+  bool pressed = held && !lastHeld;
+  lastHeld = held;
+  return pressed;
+}
+
+// Either button advances the process. Poll both so neither edge detector
+// misses a state change.
+bool proceedPressed() {
+  bool boot = bootPressed();
+  bool pesto = pestoButton0Pressed();
+  return boot || pesto;
+}
+
+void waitForProceed() {
   NoU3.setServiceLight(LIGHT_ENABLED);  // slow fade: your move
-  while (!bootPressed()) delay(5);
+  while (!proceedPressed()) delay(5);
 }
 
 void readGyro(float g[3]) {
@@ -111,13 +130,14 @@ void setup() {
 
   say("== Gyro calibration ==");
   say(".");
-  say("Set the robot on a start mark, then press BOOT.");
+  say("Set the robot on a start mark, then");
+  say("press BOOT or gamepad button 0.");
 }
 
 void loop() {
   float g[3];
 
-  waitForBoot();
+  waitForProceed();
 
   // ---- Gyro bias, courtesy of VQF's automatic rest-time estimation ----
   // While the robot has been sitting on its mark, the fusion filter has
@@ -153,7 +173,7 @@ void loop() {
   // nominal sample period) keeps the IMU oscillator's rate error out of
   // this measurement - at runtime that error is corrected separately from
   // the measured interrupt timing, so the scale saved here must be pure
-  // sensitivity. (BOOT restarts, in case you lose count mid-spin.)
+  // sensitivity. (BOOT or button 0 restarts, in case you lose count.)
   double totalRad[3] = {0, 0, 0};
   bool spinStarted = false;
   bool cancelled = false;
@@ -194,7 +214,7 @@ void loop() {
                     NoU3.fusion.isResting(), devG, devA);
       lastStatusMs = millis();
     }
-    if (bootPressed()) {
+    if (proceedPressed()) {
       cancelled = true;
       break;
     }
@@ -216,7 +236,7 @@ void loop() {
     say("That didn't look like %d turns", EXPECTED_TURNS);
     say("ending on the mark (saw %.1f).", measuredDeg / 360.0f);
     say(".");
-    say("Press BOOT to restart.");
+    say("Press BOOT or button 0 to restart.");
     return;
   }
   bool crossAxis = false;
@@ -227,7 +247,7 @@ void loop() {
     say(".");
     say("Too much wobble - keep it flat.");
     say(".");
-    say("Press BOOT to restart.");
+    say("Press BOOT or button 0 to restart.");
     return;
   }
 
