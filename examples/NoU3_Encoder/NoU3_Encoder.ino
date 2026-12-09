@@ -18,10 +18,10 @@ Encoder customEncoder;
 void setup() {
     NoU3.begin();
 
-    //if using port 2-7, all you have to do is call beginEncoder()
+    //if using port 2-7 (or any port, 1-8, on a NoU3.7), all you have to do is call beginEncoder()
     defaultEncoderedMotor.beginEncoder();
 
-    //you can create an encoder for M1 and M8, but you have to supply your own pins
+    //before the NoU3.7, M1 and M8 have no encoder port, but you can supply your own pins
     int enc2_pinA = 4;
     int enc2_pinB = 5;
     customEncoderedMotor.beginEncoder(enc2_pinA, enc2_pinB);

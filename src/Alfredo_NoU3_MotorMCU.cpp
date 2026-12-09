@@ -218,8 +218,16 @@ bool NoU3_MotorMCU::start()
     _fwVersion = head[2];
     _seq = 0; // the firmware starts from 0 after every reset
     _lastCommandMs = millis() - COMMAND_REFRESH_MS; // send the first command right away
-    _lastStatusMs = millis() - STATUS_REFRESH_MS;
+    _lastStatusMs = millis() - _statusIntervalMs;
+    portENTER_CRITICAL(&_lock);
     _haveStatus = false;
+    for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++)
+    {
+        _status.position[i] = 0;
+        _positionBase[i] = 0;
+        _positionZero[i] = 0;
+    }
+    portEXIT_CRITICAL(&_lock);
     _failuresInARow = 0;
     _error = "";
     _ready = true;
@@ -303,7 +311,7 @@ bool NoU3_MotorMCU::service()
     }
 
     // ---- status
-    if ((now - _lastStatusMs) >= STATUS_REFRESH_MS)
+    if ((now - _lastStatusMs) >= _statusIntervalMs)
     {
         NoU3_McuStatus status;
         if (readStatus(status))
@@ -311,8 +319,14 @@ bool NoU3_MotorMCU::service()
             _lastStatusMs = now;
             portENTER_CRITICAL(&_lock);
             // Uptime going backwards means the PY32 restarted by itself.
+            // Its encoder counts restart from zero, so fold the old ones
+            // into the base and positions carry on from where they were.
             if (_haveStatus && status.uptimeMs < _status.uptimeMs)
+            {
                 _mcuResets++;
+                for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++)
+                    _positionBase[i] += _status.position[i];
+            }
             _status = status;
             _haveStatus = true;
             portEXIT_CRITICAL(&_lock);
@@ -386,6 +400,25 @@ void NoU3_MotorMCU::setEcho(uint32_t value)
     portENTER_CRITICAL(&_lock);
     _command.echo = value;
     _commandChanged = true;
+    portEXIT_CRITICAL(&_lock);
+}
+
+int32_t NoU3_MotorMCU::getPosition(uint8_t index)
+{
+    if (index >= NOU3_MCU_MOTORS)
+        return 0;
+    portENTER_CRITICAL(&_lock);
+    int32_t position = _positionBase[index] + _status.position[index] - _positionZero[index];
+    portEXIT_CRITICAL(&_lock);
+    return position;
+}
+
+void NoU3_MotorMCU::resetPosition(uint8_t index)
+{
+    if (index >= NOU3_MCU_MOTORS)
+        return;
+    portENTER_CRITICAL(&_lock);
+    _positionZero[index] = _positionBase[index] + _status.position[index];
     portEXIT_CRITICAL(&_lock);
 }
 

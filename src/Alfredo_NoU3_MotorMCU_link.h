@@ -31,7 +31,7 @@
 
 #define NOU3_MCU_LINK_ADDR      0x20000000u  // start of PY32 RAM
 #define NOU3_MCU_LINK_MAGIC     0x4C37554Eu  // bytes "NU7L" in memory
-#define NOU3_MCU_LINK_VERSION   2u
+#define NOU3_MCU_LINK_VERSION   3u
 
 // Firmware identity, stored in flash right after the 48-entry vector table.
 #define NOU3_MCU_FW_HEADER_ADDR 0x080000C0u
@@ -82,6 +82,9 @@ typedef struct {
     uint32_t commandCount;   // commands accepted so far
     uint32_t flags;          // NOU3_MCU_FLAG_*
     uint32_t echo;           // copy of the last accepted command.echo
+    int32_t position[NOU3_MCU_MOTORS];  // encoder counts since the PY32 booted
+                             // (4 per encoder cycle); counts up while the
+                             // motor is driven with a positive output
 } NoU3_McuStatus;
 
 typedef struct {

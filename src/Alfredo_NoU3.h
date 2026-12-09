@@ -158,12 +158,17 @@ class NoU_Motor {
         void setExponent(float exponent);
         void setDeadband(float deadband);
 
+        // Start reading this motor's encoder. With no arguments it uses the
+        // encoder port that belongs to this motor port: 2-7 on boards up to
+        // the NoU3.6, all of 1-8 on the NoU3.7. Call it after NoU3.begin().
+        // Pass two ESP32 GPIO numbers to read an encoder wired elsewhere.
         void beginEncoder(int8_t pinA = -1, int8_t pinB = -1);
         int32_t getPosition();
         void resetPosition();
 
     private:
         float applyCurve(float output) const;
+        NoU3_MotorMCU &mcuForPort();
         uint8_t motorPort;
         bool inverted = false;
         bool brakeMode = false;
@@ -173,6 +178,9 @@ class NoU_Motor {
         float deadband = 0;
 
         Encoder _encoder;
+        // NoU3.7: this port's encoder is read by its motor MCU, not by
+        // the ESP32-side Encoder above.
+        bool mcuEncoder = false;
 };
 
 class NoU_Servo {

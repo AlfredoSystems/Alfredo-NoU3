@@ -214,10 +214,8 @@ coast mode is driven, not by lowering the frequency.
 
 Open questions:
 
-- [ ] **Direction.** A positive output makes the `+` terminal positive, and on
-      port 1 the encoder then counts down (A = PF0, B = PF1). Compare the
-      spin direction with a 3.6 running the same sketch, and decide the
-      encoder sign in Phase 3.
+- [ ] **Direction.** A positive output makes the `+` terminal positive. Compare
+      the spin direction with a 3.6 running the same sketch.
 - [ ] Ports 2-8 have only been checked at zero output.
 - [ ] Listen to it: confirm by ear that nothing whines at any output, in coast
       and brake mode. (Timer registers read back as 24 kHz on both timers;
@@ -228,13 +226,42 @@ Lesson worth keeping: on this PY32 the watchdog does not start its own
 oscillator. `RCC_CSR.LSION` has to be set first, or the firmware hangs waiting
 on the watchdog's status register.
 
-### Phase 3 - encoders
+### Phase 3 - encoders - working on port 1 (2026-12-09)
 
-- Firmware: 4 quadrature decoders per MCU, 32-bit counts in the status block.
-- Library: `beginEncoder()` / `getPosition()` / `resetPosition()` read from the
-  MCU on a 3.7, now for all 8 ports. Custom-pin encoders on spare ESP32 GPIOs
-  keep working as today.
-- Measure the maximum edge rate before counts are lost; add velocity.
+In place on this branch:
+
+- Firmware v4: four quadrature decoders per MCU, driven by pin-change
+  interrupts on both channels (4 counts per encoder cycle), with pull-ups on
+  all eight encoder pins. 32-bit counts go out in the status block.
+- Sign: a positive motor output counts up. Fixed in the firmware from the
+  measurement on port 1; the wiring is the same on all eight ports.
+- Library: on a 3.7, `beginEncoder()` with no arguments works on every port
+  1-8 and reads from the motor MCU; `getPosition()` / `resetPosition()` are
+  unchanged for sketches. `beginEncoder(pinA, pinB)` and the standalone
+  `Encoder` class still read ESP32 GPIOs as before.
+- Calling `beginEncoder()` raises that MCU's status refresh from every 50 ms
+  to every 10 ms. Reported positions are therefore up to ~10 ms old.
+- Positions survive a PY32 watchdog restart: the library carries the old
+  count forward (counts during the ~0.5 s outage are lost).
+
+Verified with the encodered motor on port 1 at 7.9 V:
+
+- [x] Counts up for positive output, down for negative, at matching rates
+      (about 3200 counts/s at full output).
+- [x] Equal runs out and back return to within 7 counts of 2070.
+- [x] `resetPosition()` zeroes it; counting carries on from there.
+- [x] About 92 position updates per second reach the sketch.
+- [x] No link errors or MCU restarts.
+
+Still to do:
+
+- [ ] Ports 2-8: only port 1 has had an encoder plugged in. The other seven
+      use different pins and two more interrupt vectors.
+- [ ] Find the edge-rate ceiling. This motor peaks at 3.2k counts/s; a fast
+      N20 can produce several times that, on four ports at once.
+- [ ] Velocity (counts per second) from the MCU, for both this API and
+      Phase 5.
+- [ ] Confirm the count direction matches a NoU3.6 running the same sketch.
 
 ### Phase 4 - current sensing
 

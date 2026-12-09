@@ -446,10 +446,17 @@ void NoU_Motor::beginEncoder(int8_t pinA, int8_t pinB)
 
     if (pinA == -1 || pinB == -1)
     {
-        // On the NoU3.7 the encoder ports are wired to the motor MCUs, not
-        // to the ESP32, and the old default pins are now the SWD link.
+        // On the NoU3.7 every motor port has an encoder port, and they are
+        // read by the motor MCUs (the old default GPIOs are now the SWD
+        // link). Ask for frequent status reads so positions stay fresh.
         if (NoU3.getHardware() == NOU3_HARDWARE_MOTOR_MCU)
+        {
+            if (this->motorPort < 1 || this->motorPort > 8)
+                return;
+            mcuEncoder = true;
+            mcuForPort().setStatusInterval(NoU3_MotorMCU::STATUS_INTERVAL_ENCODER_MS);
             return;
+        }
 
         if (this->motorPort < 2 || this->motorPort > 7)
             return;
@@ -463,12 +470,25 @@ void NoU_Motor::beginEncoder(int8_t pinA, int8_t pinB)
 
 int32_t NoU_Motor::getPosition()
 {
+    if (mcuEncoder)
+        return mcuForPort().getPosition((this->motorPort - 1) % 4);
     return this->_encoder.getPosition();
 }
 
 void NoU_Motor::resetPosition()
 {
+    if (mcuEncoder)
+    {
+        mcuForPort().resetPosition((this->motorPort - 1) % 4);
+        return;
+    }
     this->_encoder.resetPosition();
+}
+
+// NoU3.7: ports 1-4 are on motor MCU A, 5-8 on MCU B.
+NoU3_MotorMCU &NoU_Motor::mcuForPort()
+{
+    return (this->motorPort <= 4) ? MotorMCU_A : MotorMCU_B;
 }
 
 void NoU_Motor::set(float output)
@@ -483,12 +503,11 @@ void NoU_Motor::set(float output)
     if (inverted)
         motorPower = motorPower * -1;
 
-    // NoU3.7: ports 1-4 are on motor MCU A, 5-8 on MCU B. The MCU firmware
-    // turns the signed power into PWM, coasting or braking as asked.
+    // NoU3.7: the MCU firmware turns the signed power into PWM, coasting
+    // or braking as asked.
     if (NoU3.getHardware() == NOU3_HARDWARE_MOTOR_MCU)
     {
-        NoU3_MotorMCU &mcu = (this->motorPort <= 4) ? MotorMCU_A : MotorMCU_B;
-        mcu.setMotor((this->motorPort - 1) % 4, motorPower, brakeMode);
+        mcuForPort().setMotor((this->motorPort - 1) % 4, motorPower, brakeMode);
         return;
     }
 

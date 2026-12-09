@@ -12,8 +12,8 @@
 //             library update updates the PY32s on the next boot.
 //   Command:  setMotor() / setLed() / setEcho() change the command that
 //             service() writes into PY32 RAM.
-//   Status:   service() reads the PY32's status block; getStatus() returns
-//             the latest copy.
+//   Status:   service() reads the PY32's status block; getStatus() and
+//             getPosition() return the latest copy.
 //
 // The block layout is in Alfredo_NoU3_MotorMCU_link.h.
 //
@@ -59,9 +59,20 @@ class NoU3_MotorMCU {
     // Latest status read from the MCU. False until the first one arrives.
     bool getStatus(NoU3_McuStatus &status);
 
+    // Encoder position for motor index 0-3, in counts (4 per encoder cycle),
+    // relative to the last resetPosition(). It counts up while the motor is
+    // driven with a positive output. The value is as fresh as the last
+    // status read, and it carries on across a PY32 watchdog restart.
+    int32_t getPosition(uint8_t index);
+    void resetPosition(uint8_t index);
+
+    // How often service() re-reads the status. Encoders want it fast;
+    // without them a slow refresh saves ESP32 time.
+    void setStatusInterval(uint32_t ms) { _statusIntervalMs = ms; }
+
     // Link upkeep: sends the command when it has changed (and every
-    // COMMAND_REFRESH_MS as a heartbeat) and re-reads the status every
-    // STATUS_REFRESH_MS. Returns false if an SWD access failed.
+    // COMMAND_REFRESH_MS as a heartbeat) and re-reads the status at the
+    // status interval. Returns false if an SWD access failed.
     bool service();
 
     // SWD accesses that have failed since begin().
@@ -78,7 +89,8 @@ class NoU3_MotorMCU {
     NoU3_SWD swd;
 
     static const uint32_t COMMAND_REFRESH_MS = 50;
-    static const uint32_t STATUS_REFRESH_MS = 20;
+    static const uint32_t STATUS_INTERVAL_IDLE_MS = 50;
+    static const uint32_t STATUS_INTERVAL_ENCODER_MS = 10;
 
   private:
     bool fail(const char *message);
@@ -93,12 +105,19 @@ class NoU3_MotorMCU {
     const char *_error = "";
     uint32_t _fwVersion = 0;
 
-    // Guards _command, _commandChanged, _status, _haveStatus.
+    // Guards _command, _commandChanged, _status, _haveStatus, _positionBase,
+    // _positionZero.
     portMUX_TYPE _lock = portMUX_INITIALIZER_UNLOCKED;
     NoU3_McuCommand _command = {0, NOU3_MCU_LED_BLINK, 1000, {0, 0, 0, 0}, 0, 0};
     bool _commandChanged = false;
-    NoU3_McuStatus _status = {0, 0, 0, 0, 0, 0};
+    NoU3_McuStatus _status = {0, 0, 0, 0, 0, 0, {0, 0, 0, 0}};
     bool _haveStatus = false;
+    // position reported = _positionBase + status.position - _positionZero.
+    // Base absorbs the counts from before a PY32 restart; zero is where
+    // resetPosition() was last called.
+    int32_t _positionBase[NOU3_MCU_MOTORS] = {0, 0, 0, 0};
+    int32_t _positionZero[NOU3_MCU_MOTORS] = {0, 0, 0, 0};
+    volatile uint32_t _statusIntervalMs = STATUS_INTERVAL_IDLE_MS;
 
     // Only touched by service()
     uint32_t _seq = 0;

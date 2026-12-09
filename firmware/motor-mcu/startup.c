@@ -6,6 +6,9 @@ extern uint32_t _estack, _sidata, _sdata, _edata, _sbss, _ebss;
 
 int main(void);
 void SysTick_Handler(void);
+void EXTI0_1_IRQHandler(void);
+void EXTI2_3_IRQHandler(void);
+void EXTI4_15_IRQHandler(void);
 
 void Default_Handler(void)
 {
@@ -41,5 +44,9 @@ const Handler vectors[48] = {
     0, 0,
     Default_Handler,     // PendSV
     SysTick_Handler,
-    [16 ... 47] = Default_Handler,
+    [16 ... 20] = Default_Handler,
+    EXTI0_1_IRQHandler,  // IRQ 5: pin-change lines 0-1
+    EXTI2_3_IRQHandler,  // IRQ 6: lines 2-3
+    EXTI4_15_IRQHandler, // IRQ 7: lines 4-15
+    [24 ... 47] = Default_Handler,
 };

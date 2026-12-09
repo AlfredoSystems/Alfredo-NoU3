@@ -1,7 +1,8 @@
 // NoU3.7 motor MCU firmware (PY32F030K28, Cortex-M0+).
 //
-// Drives four DC motor ports through two HR8833 dual H-bridges, blinks the
-// yellow LED on PA4, and exchanges data with the ESP32-S3 through the shared
+// Drives four DC motor ports through two HR8833 dual H-bridges, counts their
+// four quadrature encoders, blinks the yellow LED on PA4, and exchanges data
+// with the ESP32-S3 through the shared
 // memory block described in src/Alfredo_NoU3_MotorMCU_link.h.
 //
 // Safety: the motors coast whenever the ESP32 stops sending commands
@@ -20,7 +21,7 @@
 #include <stdint.h>
 #include "Alfredo_NoU3_MotorMCU_link.h"
 
-#define FW_VERSION 3u
+#define FW_VERSION 4u
 
 #define REG(addr) (*(volatile uint32_t *)(addr))
 
@@ -35,6 +36,14 @@
 #define GPIOF_BASE    0x50001400u
 #define GPIOA_MODER   REG(GPIOA_BASE)
 #define GPIOA_BSRR    REG(GPIOA_BASE + 0x18u)
+#define GPIO_PUPDR    0x0Cu
+#define GPIO_IDR      0x10u
+#define EXTI_RTSR     REG(0x40021800u)
+#define EXTI_FTSR     REG(0x40021804u)
+#define EXTI_PR       REG(0x4002180Cu)
+#define EXTI_EXTICR   ((volatile uint32_t *)0x40021860u)
+#define EXTI_IMR      REG(0x40021880u)
+#define NVIC_ISER     REG(0xE000E100u)
 #define TIM1_BASE     0x40012C00u
 #define TIM3_BASE     0x40000400u
 #define IWDG_KR       REG(0x40003000u)
@@ -202,6 +211,119 @@ static void motors_coast(void)
         motor_write(i, 0, 0);
 }
 
+// ---- Encoders
+//
+// One quadrature encoder per motor port, decoded in software from pin-change
+// interrupts on both channels (4 counts per encoder cycle):
+//   encoder 0 (port 1/5): A PF0,  B PF1
+//   encoder 1 (port 2/6): A PA15, B PB7
+//   encoder 2 (port 3/7): A PA10, B PA12
+//   encoder 3 (port 4/8): A PB2,  B PA9
+// Every pin has its own interrupt line number, so there are no clashes.
+
+#define ENC_LINES_0_1   ((1u << 0) | (1u << 1))
+#define ENC_LINES_2_3   (1u << 2)
+#define ENC_LINES_4_15  ((1u << 7) | (1u << 9) | (1u << 10) | (1u << 12) | (1u << 15))
+
+static volatile int32_t enc_position[NOU3_MCU_MOTORS];
+static uint8_t enc_state[NOU3_MCU_MOTORS];
+
+// Current (A << 1) | B for one encoder
+static uint32_t enc_read(uint32_t index)
+{
+    uint32_t a = REG(GPIOA_BASE + GPIO_IDR);
+    uint32_t b = REG(GPIOB_BASE + GPIO_IDR);
+    switch (index) {
+    case 0: {
+        uint32_t f = REG(GPIOF_BASE + GPIO_IDR);
+        return ((f << 1) & 2u) | ((f >> 1) & 1u);
+    }
+    case 1:
+        return ((a >> 14) & 2u) | ((b >> 7) & 1u);
+    case 2:
+        return ((a >> 9) & 2u) | ((a >> 12) & 1u);
+    default:
+        return ((b >> 1) & 2u) | ((a >> 9) & 1u);
+    }
+}
+
+static void enc_update(uint32_t index)
+{
+    // Indexed by (previous state << 2) | new state. 0 = no change, or both
+    // channels changed at once (a missed edge; direction unknown).
+    static const int8_t step[16] = {
+         0, -1,  1,  0,
+         1,  0,  0, -1,
+        -1,  0,  0,  1,
+         0,  1, -1,  0,
+    };
+    uint32_t state = enc_read(index);
+    // Subtracted so that a positive motor output counts up with the motors
+    // and cables Alfredo sells (measured on the NoU3.7 prototype).
+    enc_position[index] -= step[(enc_state[index] << 2) | state];
+    enc_state[index] = (uint8_t)state;
+}
+
+// The pending flags are cleared BEFORE the pins are read, so an edge that
+// arrives during the handler raises the interrupt again instead of being lost.
+void EXTI0_1_IRQHandler(void)
+{
+    EXTI_PR = ENC_LINES_0_1;
+    enc_update(0);
+}
+
+void EXTI2_3_IRQHandler(void)
+{
+    EXTI_PR = ENC_LINES_2_3;
+    enc_update(3);
+}
+
+void EXTI4_15_IRQHandler(void)
+{
+    EXTI_PR = ENC_LINES_4_15;
+    enc_update(1);
+    enc_update(2);
+    enc_update(3);
+}
+
+static void pin_input_pullup(uint32_t gpio, uint32_t pin)
+{
+    REG(gpio + GPIO_PUPDR) = (REG(gpio + GPIO_PUPDR) & ~(3u << (pin * 2u))) | (1u << (pin * 2u));
+    REG(gpio) &= ~(3u << (pin * 2u));
+}
+
+// Route interrupt line `line` to a port: 0 = PA, 1 = PB, 2 = PF.
+static void exti_select(uint32_t line, uint32_t port)
+{
+    uint32_t shift = (line % 4u) * 8u;
+    EXTI_EXTICR[line / 4u] = (EXTI_EXTICR[line / 4u] & ~(3u << shift)) | (port << shift);
+}
+
+static void encoders_init(void)
+{
+    // GPIO clocks are already on (motors_init).
+    pin_input_pullup(GPIOF_BASE, 0);  exti_select(0, 2);
+    pin_input_pullup(GPIOF_BASE, 1);  exti_select(1, 2);
+    pin_input_pullup(GPIOA_BASE, 15); exti_select(15, 0);
+    pin_input_pullup(GPIOB_BASE, 7);  exti_select(7, 1);
+    pin_input_pullup(GPIOA_BASE, 10); exti_select(10, 0);
+    pin_input_pullup(GPIOA_BASE, 12); exti_select(12, 0);
+    pin_input_pullup(GPIOB_BASE, 2);  exti_select(2, 1);
+    pin_input_pullup(GPIOA_BASE, 9);  exti_select(9, 0);
+
+    for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++) {
+        enc_position[i] = 0;
+        enc_state[i] = (uint8_t)enc_read(i);
+    }
+
+    uint32_t lines = ENC_LINES_0_1 | ENC_LINES_2_3 | ENC_LINES_4_15;
+    EXTI_RTSR |= lines;  // both edges
+    EXTI_FTSR |= lines;
+    EXTI_PR = lines;
+    EXTI_IMR |= lines;
+    NVIC_ISER = (1u << 5) | (1u << 6) | (1u << 7);
+}
+
 static void watchdog_init(void)
 {
     // The watchdog runs from the 32.768 kHz internal oscillator, which on
@@ -242,6 +364,7 @@ int main(void)
     clock_init();
     led_init();
     motors_init();
+    encoders_init();
     link_init();
     watchdog_init();
 
@@ -319,6 +442,8 @@ int main(void)
             s->flags = (hostAlive ? NOU3_MCU_FLAG_HOST_ALIVE : 0) |
                        (ledOn ? NOU3_MCU_FLAG_LED_ON : 0);
             s->echo = echo;
+            for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++)
+                s->position[i] = enc_position[i];
             s->seq = ++statusSeq[n];  // even: complete
 
             link.statusIndex = n;
