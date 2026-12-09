@@ -31,7 +31,7 @@
 
 #define NOU3_MCU_LINK_ADDR      0x20000000u  // start of PY32 RAM
 #define NOU3_MCU_LINK_MAGIC     0x4C37554Eu  // bytes "NU7L" in memory
-#define NOU3_MCU_LINK_VERSION   4u
+#define NOU3_MCU_LINK_VERSION   6u
 
 // Firmware identity, stored in flash right after the 48-entry vector table.
 #define NOU3_MCU_FW_HEADER_ADDR 0x080000C0u
@@ -67,17 +67,55 @@ typedef struct {
 // status.shunt[n] * this = average current through the shunt, in amps
 #define NOU3_MCU_SHUNT_AMPS_PER_COUNT (3.3f / 4095.0f / NOU3_MCU_SHUNT_SAMPLES / NOU3_MCU_SHUNT_OHMS)
 
+// Control modes, two bits per motor in NoU3_McuCommand.modes
+// (motor n uses bits 2n and 2n+1). They decide what command.motor[n] means.
+#define NOU3_MCU_MODE_OUTPUT   0u  // motor[n] is the output, +-NOU3_MCU_MOTOR_FULL
+#define NOU3_MCU_MODE_VELOCITY 1u  // motor[n] is a target speed in counts/second
+#define NOU3_MCU_MODE_POSITION 2u  // motor[n] is a target position in counts,
+                                   // on the same scale as status.position[n]
+
 // ESP32 -> PY32
 typedef struct {
     uint32_t seq;            // odd while the ESP32 is mid-write
     uint32_t ledMode;        // NOU3_MCU_LED_*
     uint32_t blinkPeriodMs;  // full on+off period in NOU3_MCU_LED_BLINK mode
-    int32_t motor[NOU3_MCU_MOTORS];  // -NOU3_MCU_MOTOR_FULL..+NOU3_MCU_MOTOR_FULL;
-                             // positive makes the terminal marked + positive
+    int32_t motor[NOU3_MCU_MOTORS];  // output or target, see NOU3_MCU_MODE_*.
+                             // A positive output makes the terminal marked +
+                             // positive.
     uint32_t brakeMask;      // bit n set: motor n brakes (slow decay) during
-                             // the off part of the PWM cycle instead of coasting
+                             // the off part of the PWM cycle instead of coasting.
+                             // Only used in NOU3_MCU_MODE_OUTPUT; the closed-
+                             // loop modes always drive with slow decay.
+    uint32_t modes;          // NOU3_MCU_MODE_* for each motor
     uint32_t echo;           // free-form word, returned in status.echo
 } NoU3_McuCommand;
+
+// Closed-loop gains, run by the firmware 1000 times a second.
+//
+//   velocity mode: output = kF * target + kP * error + sum(kI * error)
+//                  with error = target - measured speed, in counts/second
+//   position mode: output = kP * error + sum(kI * error) - kD * measured speed
+//                  with error = target - position, in counts
+//
+// The numbers here are fixed point: (gain in output-units per count, where
+// full output is NOU3_MCU_MOTOR_FULL) * 65536. The integral gains are per
+// millisecond step. NoU3_MotorMCU converts from the friendlier units of its
+// own API (output as -1..1, time in seconds).
+typedef struct {
+    int32_t velocityP;
+    int32_t velocityI;
+    int32_t velocityF;
+    int32_t positionP;
+    int32_t positionI;
+    int32_t positionD;
+} NoU3_McuGains;
+
+// ESP32 -> PY32, written only when a gain changes. Same seq rule as the
+// command block.
+typedef struct {
+    uint32_t seq;
+    NoU3_McuGains gains[NOU3_MCU_MOTORS];
+} NoU3_McuConfig;
 
 // Bits in NoU3_McuStatus.flags
 #define NOU3_MCU_FLAG_HOST_ALIVE 0x1u  // commands are arriving; motors enabled
@@ -96,6 +134,10 @@ typedef struct {
                              // motor is driven with a positive output
     uint32_t shunt[NOU3_MCU_MOTORS];    // shunt reading, averaged over whole
                              // PWM cycles; see NOU3_MCU_SHUNT_AMPS_PER_COUNT
+    int32_t velocity[NOU3_MCU_MOTORS];  // encoder speed in counts/second,
+                             // smoothed over roughly 30 ms
+    int16_t output[NOU3_MCU_MOTORS];    // output being applied right now,
+                             // +-NOU3_MCU_MOTOR_FULL, whatever the mode
 } NoU3_McuStatus;
 
 typedef struct {
@@ -104,6 +146,7 @@ typedef struct {
     uint32_t fwVersion;      // same as the flash header's version
     uint32_t statusIndex;    // which status[] buffer is complete (0 or 1)
     NoU3_McuCommand command;
+    NoU3_McuConfig config;
     NoU3_McuStatus status[2];
 } NoU3_McuLink;
 

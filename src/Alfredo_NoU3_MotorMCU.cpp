@@ -45,6 +45,7 @@ static const size_t FW_HEADER_WORD = (NOU3_MCU_FW_HEADER_ADDR - FLASH_BASE_ADDR)
 // ---- Link block addresses
 static const uint32_t LINK_STATUS_INDEX = NOU3_MCU_LINK_ADDR + offsetof(NoU3_McuLink, statusIndex);
 static const uint32_t LINK_COMMAND = NOU3_MCU_LINK_ADDR + offsetof(NoU3_McuLink, command);
+static const uint32_t LINK_CONFIG = NOU3_MCU_LINK_ADDR + offsetof(NoU3_McuLink, config);
 static const uint32_t LINK_STATUS = NOU3_MCU_LINK_ADDR + offsetof(NoU3_McuLink, status);
 
 NoU3_MotorMCU::NoU3_MotorMCU(uint8_t pinSwclk, uint8_t pinSwdio)
@@ -217,6 +218,7 @@ bool NoU3_MotorMCU::start()
 
     _fwVersion = head[2];
     _seq = 0; // the firmware starts from 0 after every reset
+    _configSeq = 0;
     _lastCommandMs = millis() - COMMAND_REFRESH_MS; // send the first command right away
     _lastStatusMs = millis() - _statusIntervalMs;
     portENTER_CRITICAL(&_lock);
@@ -227,6 +229,8 @@ bool NoU3_MotorMCU::start()
         _positionBase[i] = 0;
         _positionZero[i] = 0;
     }
+    // The firmware has just restarted with no gains and no targets.
+    _configChanged = true;
     portEXIT_CRITICAL(&_lock);
     _failuresInARow = 0;
     _error = "";
@@ -244,6 +248,19 @@ bool NoU3_MotorMCU::writeCommand(NoU3_McuCommand &command)
     swd.setAutoCheck(false);
     bool ok = swd.writeBlock32(LINK_COMMAND, (const uint32_t *)&command, NOU3_MCU_WORDS(NoU3_McuCommand)) &&
               swd.writeMem32(LINK_COMMAND, _seq) &&
+              swd.checkErrors();
+    swd.setAutoCheck(true);
+    return ok;
+}
+
+bool NoU3_MotorMCU::writeConfig(NoU3_McuConfig &config)
+{
+    _configSeq += 2;
+    config.seq = _configSeq - 1;
+
+    swd.setAutoCheck(false);
+    bool ok = swd.writeBlock32(LINK_CONFIG, (const uint32_t *)&config, NOU3_MCU_WORDS(NoU3_McuConfig)) &&
+              swd.writeMem32(LINK_CONFIG, _configSeq) &&
               swd.checkErrors();
     swd.setAutoCheck(true);
     return ok;
@@ -286,6 +303,22 @@ bool NoU3_MotorMCU::service()
     bool ok = true;
     uint32_t now = millis();
 
+    // ---- gains: only when they change (or the PY32 restarted). Sent before
+    // the command so a new mode never runs on old gains.
+    portENTER_CRITICAL(&_lock);
+    bool sendConfig = _configChanged;
+    NoU3_McuConfig config = _config;
+    _configChanged = false;
+    portEXIT_CRITICAL(&_lock);
+
+    if (sendConfig && !writeConfig(config))
+    {
+        ok = false;
+        portENTER_CRITICAL(&_lock);
+        _configChanged = true;
+        portEXIT_CRITICAL(&_lock);
+    }
+
     // ---- command: on change, and periodically as the heartbeat that keeps
     // the firmware's motor failsafe from tripping
     portENTER_CRITICAL(&_lock);
@@ -321,7 +354,8 @@ bool NoU3_MotorMCU::service()
             // Uptime going backwards means the PY32 restarted by itself.
             // Its encoder counts restart from zero, so fold the old ones
             // into the base and positions carry on from where they were.
-            if (_haveStatus && status.uptimeMs < _status.uptimeMs)
+            bool restarted = _haveStatus && status.uptimeMs < _status.uptimeMs;
+            if (restarted)
             {
                 _mcuResets++;
                 for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++)
@@ -329,6 +363,15 @@ bool NoU3_MotorMCU::service()
             }
             _status = status;
             _haveStatus = true;
+            if (restarted)
+            {
+                // It also lost its gains, and position targets have to be
+                // re-expressed against the restarted count.
+                _configChanged = true;
+                for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++)
+                    refreshPositionTarget(i);
+                _commandChanged = true;
+            }
             portEXIT_CRITICAL(&_lock);
         }
         else
@@ -355,6 +398,105 @@ bool NoU3_MotorMCU::service()
     return ok;
 }
 
+// Lock must be held. Changes one motor's two mode bits.
+void NoU3_MotorMCU::setMode(uint8_t index, uint32_t mode)
+{
+    uint32_t shift = index * 2u;
+    uint32_t modes = (_command.modes & ~(3u << shift)) | (mode << shift);
+    if (modes != _command.modes)
+    {
+        _command.modes = modes;
+        _commandChanged = true;
+    }
+}
+
+// Lock must be held. The firmware counts from its own boot; the sketch's
+// positions are relative to resetPosition() and continue across PY32
+// restarts. Convert the sketch's target into the firmware's scale.
+void NoU3_MotorMCU::refreshPositionTarget(uint8_t index)
+{
+    if (((_command.modes >> (index * 2u)) & 3u) != NOU3_MCU_MODE_POSITION)
+        return;
+    int32_t raw = _positionTarget[index] + _positionZero[index] - _positionBase[index];
+    if (_command.motor[index] != raw)
+    {
+        _command.motor[index] = raw;
+        _commandChanged = true;
+    }
+}
+
+// A gain in "output (-1..1) per count" to the firmware's 16.16 fixed point
+// in "output units (full = NOU3_MCU_MOTOR_FULL) per count".
+static int32_t gainToFixed(float gain)
+{
+    float fixed = gain * NOU3_MCU_MOTOR_FULL * 65536.0f;
+    if (!(fixed > -2147483000.0f)) // also catches NaN
+        return -2147483000;
+    if (fixed > 2147483000.0f)
+        return 2147483000;
+    return (int32_t)lroundf(fixed);
+}
+
+void NoU3_MotorMCU::setVelocityGains(uint8_t index, float kP, float kI, float kF)
+{
+    if (index >= NOU3_MCU_MOTORS)
+        return;
+    portENTER_CRITICAL(&_lock);
+    _config.gains[index].velocityP = gainToFixed(kP);
+    _config.gains[index].velocityI = gainToFixed(kI / 1000.0f); // per 1 ms step
+    _config.gains[index].velocityF = gainToFixed(kF);
+    _configChanged = true;
+    portEXIT_CRITICAL(&_lock);
+}
+
+void NoU3_MotorMCU::setPositionGains(uint8_t index, float kP, float kI, float kD)
+{
+    if (index >= NOU3_MCU_MOTORS)
+        return;
+    portENTER_CRITICAL(&_lock);
+    _config.gains[index].positionP = gainToFixed(kP);
+    _config.gains[index].positionI = gainToFixed(kI / 1000.0f); // per 1 ms step
+    _config.gains[index].positionD = gainToFixed(kD);
+    _configChanged = true;
+    portEXIT_CRITICAL(&_lock);
+}
+
+void NoU3_MotorMCU::setVelocity(uint8_t index, float countsPerSecond)
+{
+    if (index >= NOU3_MCU_MOTORS || isnan(countsPerSecond))
+        return;
+    int32_t target = (int32_t)lroundf(constrain(countsPerSecond, -1000000.0f, 1000000.0f));
+    portENTER_CRITICAL(&_lock);
+    setMode(index, NOU3_MCU_MODE_VELOCITY);
+    if (_command.motor[index] != target)
+    {
+        _command.motor[index] = target;
+        _commandChanged = true;
+    }
+    portEXIT_CRITICAL(&_lock);
+}
+
+void NoU3_MotorMCU::setPosition(uint8_t index, int32_t counts)
+{
+    if (index >= NOU3_MCU_MOTORS)
+        return;
+    portENTER_CRITICAL(&_lock);
+    _positionTarget[index] = counts;
+    setMode(index, NOU3_MCU_MODE_POSITION);
+    refreshPositionTarget(index);
+    portEXIT_CRITICAL(&_lock);
+}
+
+float NoU3_MotorMCU::getVelocity(uint8_t index)
+{
+    if (index >= NOU3_MCU_MOTORS)
+        return 0;
+    portENTER_CRITICAL(&_lock);
+    int32_t velocity = _status.velocity[index];
+    portEXIT_CRITICAL(&_lock);
+    return (float)velocity;
+}
+
 void NoU3_MotorMCU::setMotor(uint8_t index, float output, bool brake)
 {
     if (index >= NOU3_MCU_MOTORS)
@@ -366,6 +508,7 @@ void NoU3_MotorMCU::setMotor(uint8_t index, float output, bool brake)
     int32_t value = (int32_t)lroundf(output * NOU3_MCU_MOTOR_FULL);
 
     portENTER_CRITICAL(&_lock);
+    setMode(index, NOU3_MCU_MODE_OUTPUT);
     uint32_t brakeMask = brake ? (_command.brakeMask | (1u << index)) : (_command.brakeMask & ~(1u << index));
     if (_command.motor[index] != value || _command.brakeMask != brakeMask)
     {
@@ -382,6 +525,7 @@ void NoU3_MotorMCU::stopMotors()
     for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++)
         _command.motor[i] = 0;
     _command.brakeMask = 0;
+    _command.modes = 0;
     _commandChanged = true;
     portEXIT_CRITICAL(&_lock);
 }
@@ -419,6 +563,7 @@ void NoU3_MotorMCU::resetPosition(uint8_t index)
         return;
     portENTER_CRITICAL(&_lock);
     _positionZero[index] = _positionBase[index] + _status.position[index];
+    refreshPositionTarget(index); // a position target keeps its meaning
     portEXIT_CRITICAL(&_lock);
 }
 
@@ -438,7 +583,7 @@ float NoU3_MotorMCU::getMotorCurrent(uint8_t index)
         return 0;
     portENTER_CRITICAL(&_lock);
     uint32_t shunt = _status.shunt[index];
-    int32_t output = _command.motor[index];
+    int32_t output = _status.output[index]; // what the firmware is applying
     portEXIT_CRITICAL(&_lock);
 
     // The shunt only carries current for the driven fraction of each PWM

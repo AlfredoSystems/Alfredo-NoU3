@@ -499,6 +499,42 @@ float NoU_Motor::getCurrent()
     return mcuForPort().getMotorCurrent((this->motorPort - 1) % 4);
 }
 
+bool NoU_Motor::onMotorMCU() const
+{
+    return NoU3.getHardware() == NOU3_HARDWARE_MOTOR_MCU && this->motorPort >= 1 && this->motorPort <= 8;
+}
+
+void NoU_Motor::setVelocityPID(float kP, float kI, float kF)
+{
+    if (onMotorMCU())
+        mcuForPort().setVelocityGains((this->motorPort - 1) % 4, kP, kI, kF);
+}
+
+void NoU_Motor::setPositionPID(float kP, float kI, float kD)
+{
+    if (onMotorMCU())
+        mcuForPort().setPositionGains((this->motorPort - 1) % 4, kP, kI, kD);
+}
+
+void NoU_Motor::setVelocity(float countsPerSecond)
+{
+    if (onMotorMCU())
+        mcuForPort().setVelocity((this->motorPort - 1) % 4, countsPerSecond);
+}
+
+void NoU_Motor::setPosition(int32_t counts)
+{
+    if (onMotorMCU())
+        mcuForPort().setPosition((this->motorPort - 1) % 4, counts);
+}
+
+float NoU_Motor::getVelocity()
+{
+    if (!onMotorMCU())
+        return 0;
+    return mcuForPort().getVelocity((this->motorPort - 1) % 4);
+}
+
 // NoU3.7: ports 1-4 are on motor MCU A, 5-8 on MCU B.
 NoU3_MotorMCU &NoU_Motor::mcuForPort()
 {

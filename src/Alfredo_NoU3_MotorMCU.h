@@ -52,6 +52,23 @@ class NoU3_MotorMCU {
     void setMotor(uint8_t index, float output, bool brake = false);
     void stopMotors();
 
+    // Closed-loop control, run by the PY32 1000 times a second. Needs an
+    // encoder on the port and gains set first (all gains start at 0, which
+    // produces no output). Output is on the -1..1 scale of setMotor(),
+    // speeds are encoder counts/second, positions encoder counts.
+    //
+    //   velocity: output = kF * target + kP * error + kI * (error summed over time)
+    //   position: output = kP * error + kI * (error summed over time) - kD * speed
+    //
+    // Calling setMotor() or stopMotors() returns the motor to direct output.
+    void setVelocityGains(uint8_t index, float kP, float kI, float kF);
+    void setPositionGains(uint8_t index, float kP, float kI, float kD);
+    void setVelocity(uint8_t index, float countsPerSecond);
+    void setPosition(uint8_t index, int32_t counts);  // same zero as getPosition()
+
+    // Measured speed in counts/second, smoothed over about 30 ms.
+    float getVelocity(uint8_t index);
+
     void setLed(uint32_t ledMode, uint32_t blinkPeriodMs = 1000);
     // A word the firmware hands straight back in status.echo.
     void setEcho(uint32_t value);
@@ -72,7 +89,7 @@ class NoU3_MotorMCU {
     // whole PWM cycle: the current this motor is drawing from the battery.
     //
     // getMotorCurrent() is the current through the motor while it is being
-    // driven (the shunt current divided by the commanded output), which is
+    // driven (the shunt current divided by the output being applied), which is
     // what tracks torque and shows a stall. It is 0 when the output is 0,
     // because nothing flows through the shunt then.
     float getShuntCurrent(uint8_t index);
@@ -108,6 +125,9 @@ class NoU3_MotorMCU {
     bool fail(const char *message);
     bool prepareFlash();
     bool writeCommand(NoU3_McuCommand &command);
+    bool writeConfig(NoU3_McuConfig &config);
+    void setMode(uint8_t index, uint32_t mode);
+    void refreshPositionTarget(uint8_t index);
     bool readStatus(NoU3_McuStatus &status);
 
     uint8_t _pinSwclk;
@@ -117,12 +137,16 @@ class NoU3_MotorMCU {
     const char *_error = "";
     uint32_t _fwVersion = 0;
 
-    // Guards _command, _commandChanged, _status, _haveStatus, _positionBase,
-    // _positionZero.
+    // Guards everything from here down to the "only touched by service()"
+    // block.
     portMUX_TYPE _lock = portMUX_INITIALIZER_UNLOCKED;
-    NoU3_McuCommand _command = {0, NOU3_MCU_LED_BLINK, 1000, {0, 0, 0, 0}, 0, 0};
+    NoU3_McuCommand _command = {0, NOU3_MCU_LED_BLINK, 1000, {0, 0, 0, 0}, 0, 0, 0};
+    NoU3_McuConfig _config = {};
+    bool _configChanged = false;
+    // Position targets as the sketch gave them (relative to resetPosition()).
+    int32_t _positionTarget[NOU3_MCU_MOTORS] = {0, 0, 0, 0};
     bool _commandChanged = false;
-    NoU3_McuStatus _status = {0, 0, 0, 0, 0, 0, {0, 0, 0, 0}, {0, 0, 0, 0}};
+    NoU3_McuStatus _status = {};
     bool _haveStatus = false;
     // position reported = _positionBase + status.position - _positionZero.
     // Base absorbs the counts from before a PY32 restart; zero is where
@@ -133,6 +157,7 @@ class NoU3_MotorMCU {
 
     // Only touched by service()
     uint32_t _seq = 0;
+    uint32_t _configSeq = 0;
     uint32_t _lastCommandMs = 0;
     uint32_t _lastStatusMs = 0;
     uint32_t _failuresInARow = 0;

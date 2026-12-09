@@ -174,9 +174,27 @@ class NoU_Motor {
         void beginCurrentSense();
         float getCurrent();
 
+        // NoU3.7 only: closed-loop control, run on the motor MCU 1000 times
+        // a second so it does not depend on how fast loop() runs. The motor
+        // needs an encoder: call beginEncoder() first, then set gains (they
+        // start at 0, which does nothing). Speeds are encoder counts/second
+        // and positions are encoder counts, the same as getPosition().
+        // These work in the motor's own direction and ignore setInverted().
+        // Calling set() goes back to plain output. On older boards these do
+        // nothing and getVelocity() returns 0.
+        //
+        //   velocity: output = kF * target + kP * error + kI * (error over time)
+        //   position: output = kP * error + kI * (error over time) - kD * speed
+        void setVelocityPID(float kP, float kI, float kF);
+        void setPositionPID(float kP, float kI, float kD);
+        void setVelocity(float countsPerSecond);
+        void setPosition(int32_t counts);
+        float getVelocity();
+
     private:
         float applyCurve(float output) const;
         NoU3_MotorMCU &mcuForPort();
+        bool onMotorMCU() const;
         uint8_t motorPort;
         bool inverted = false;
         bool brakeMode = false;

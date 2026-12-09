@@ -1,8 +1,8 @@
 // NoU3.7 motor MCU firmware (PY32F030K28, Cortex-M0+).
 //
 // Drives four DC motor ports through two HR8833 dual H-bridges, counts their
-// four quadrature encoders, measures their current, blinks the yellow LED on
-// PA4, and exchanges data
+// four quadrature encoders, measures their current, can hold a speed or a
+// position on each one, blinks the yellow LED on PA4, and exchanges data
 // with the ESP32-S3 through the shared
 // memory block described in src/Alfredo_NoU3_MotorMCU_link.h.
 //
@@ -22,7 +22,7 @@
 #include <stdint.h>
 #include "Alfredo_NoU3_MotorMCU_link.h"
 
-#define FW_VERSION 5u
+#define FW_VERSION 7u
 
 #define REG(addr) (*(volatile uint32_t *)(addr))
 
@@ -201,12 +201,16 @@ static void motors_init(void)
     pin_alternate(GPIOB_BASE, 1, 1);   // TIM3_CH4
 }
 
+// What each motor is being driven with right now, for the status block.
+static int16_t motor_output[NOU3_MCU_MOTORS];
+
 // value: -NOU3_MCU_MOTOR_FULL..+NOU3_MCU_MOTOR_FULL
 static void motor_write(uint32_t index, int32_t value, int brake)
 {
     uint32_t magnitude = (uint32_t)(value < 0 ? -value : value);
     if (magnitude > NOU3_MCU_MOTOR_FULL)
         magnitude = NOU3_MCU_MOTOR_FULL;
+    motor_output[index] = (int16_t)(value < 0 ? -(int32_t)magnitude : (int32_t)magnitude);
     // Scale to timer counts; +1 so full scale really reaches PWM_PERIOD.
     uint32_t duty = ((magnitude + 1u) * PWM_PERIOD) >> 15;
 
@@ -453,6 +457,92 @@ static void shunt_check(void)
         current_sense_start();
 }
 
+// ---- Closed-loop control
+//
+// Runs once per millisecond for every motor that is in velocity or position
+// mode. All integer maths (this core has no FPU): gains are 16.16 fixed
+// point, see NoU3_McuGains.
+
+#define OUTPUT_FULL_Q16 ((int64_t)NOU3_MCU_MOTOR_FULL << 16)
+
+static NoU3_McuGains gains[NOU3_MCU_MOTORS];
+static uint8_t control_mode[NOU3_MCU_MOTORS];
+static int32_t control_target[NOU3_MCU_MOTORS];
+static int64_t control_integral[NOU3_MCU_MOTORS];  // output units, Q16
+static int32_t velocity_last_position[NOU3_MCU_MOTORS];
+static int32_t velocity_q8[NOU3_MCU_MOTORS];       // counts/second * 256
+
+// Speed estimate: counts moved in the last millisecond, scaled to
+// counts/second and run through a low-pass filter (time constant 32 ms).
+// One count per millisecond is 1000 counts/second, so the raw figure is far
+// too coarse to use directly.
+static void velocity_update(void)
+{
+    for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++) {
+        int32_t position = enc_position[i];
+        int32_t moved = position - velocity_last_position[i];
+        velocity_last_position[i] = position;
+        velocity_q8[i] += (moved * 256000 - velocity_q8[i]) >> 5;
+    }
+}
+
+static void control_set(uint32_t index, uint32_t mode, int32_t target)
+{
+    if (control_mode[index] != mode)
+        control_integral[index] = 0;  // do not carry wind-up into a new mode
+    control_mode[index] = (uint8_t)mode;
+    control_target[index] = target;
+}
+
+static void control_stop_all(void)
+{
+    for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++)
+        control_set(i, NOU3_MCU_MODE_OUTPUT, 0);
+}
+
+static void control_update(void)
+{
+    for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++) {
+        const NoU3_McuGains *g = &gains[i];
+        int32_t speed = velocity_q8[i] >> 8;
+        int64_t output;
+        int64_t integralStep;
+
+        if (control_mode[i] == NOU3_MCU_MODE_VELOCITY) {
+            int32_t error = control_target[i] - speed;
+            integralStep = (int64_t)g->velocityI * error;
+            output = (int64_t)g->velocityF * control_target[i] + (int64_t)g->velocityP * error;
+        } else if (control_mode[i] == NOU3_MCU_MODE_POSITION) {
+            int32_t error = control_target[i] - enc_position[i];
+            integralStep = (int64_t)g->positionI * error;
+            output = (int64_t)g->positionP * error - (int64_t)g->positionD * speed;
+        } else {
+            continue;
+        }
+
+        // Anti-wind-up: while the other terms already ask for full output
+        // (the middle of a long move), the integral can add nothing, so it
+        // is frozen instead of piling up and causing overshoot later. It
+        // also may never grow past what the output can deliver.
+        if (output < OUTPUT_FULL_Q16 && output > -OUTPUT_FULL_Q16)
+            control_integral[i] += integralStep;
+        if (control_integral[i] > OUTPUT_FULL_Q16)
+            control_integral[i] = OUTPUT_FULL_Q16;
+        if (control_integral[i] < -OUTPUT_FULL_Q16)
+            control_integral[i] = -OUTPUT_FULL_Q16;
+
+        output += control_integral[i];
+        if (output > OUTPUT_FULL_Q16)
+            output = OUTPUT_FULL_Q16;
+        if (output < -OUTPUT_FULL_Q16)
+            output = -OUTPUT_FULL_Q16;
+
+        // Always slow decay: it responds in proportion to the output, where
+        // fast decay has a wide dead zone that a controller would fight.
+        motor_write(i, (int32_t)(output >> 16), 1);
+    }
+}
+
 static void watchdog_init(void)
 {
     // The watchdog runs from the 32.768 kHz internal oscillator, which on
@@ -503,6 +593,8 @@ int main(void)
     uint32_t blinkPeriodMs = 1000;
     uint32_t echo = 0;
 
+    uint32_t lastConfigSeq = 0;
+    uint32_t lastControlMs = 0;
     uint32_t lastCommandSeq = 0;
     uint32_t lastCommandMs = 0;
     uint32_t commandCount = 0;
@@ -528,14 +620,22 @@ int main(void)
             for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++)
                 motor[i] = link.command.motor[i];
             uint32_t brakeMask = link.command.brakeMask;
+            uint32_t modes = link.command.modes;
             uint32_t newEcho = link.command.echo;
 
             if (link.command.seq == seq) {
                 ledMode = mode;
                 blinkPeriodMs = period < 2 ? 2 : period;
                 echo = newEcho;
-                for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++)
-                    motor_write(i, motor[i], (brakeMask >> i) & 1u);
+                for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++) {
+                    uint32_t motorMode = (modes >> (i * 2u)) & 3u;
+                    if (motorMode == NOU3_MCU_MODE_VELOCITY || motorMode == NOU3_MCU_MODE_POSITION) {
+                        control_set(i, motorMode, motor[i]);  // control_update() drives it
+                    } else {
+                        control_set(i, NOU3_MCU_MODE_OUTPUT, 0);
+                        motor_write(i, motor[i], (brakeMask >> i) & 1u);
+                    }
+                }
                 lastCommandSeq = seq;
                 lastCommandMs = now;
                 commandCount++;
@@ -545,7 +645,30 @@ int main(void)
         if (hostAlive && (now - lastCommandMs) > NOU3_MCU_HOST_TIMEOUT_MS) {
             // The ESP32 went quiet: release the motors until it comes back.
             hostAlive = 0;
+            control_stop_all();
             motors_coast();
+        }
+
+        // ---- gains: same stable-copy rule as the command block
+        uint32_t configSeq = link.config.seq;
+        if ((configSeq & 1u) == 0 && configSeq != lastConfigSeq) {
+            NoU3_McuGains incoming[NOU3_MCU_MOTORS];
+            volatile uint32_t *src = (volatile uint32_t *)link.config.gains;
+            uint32_t *dst = (uint32_t *)incoming;
+            for (uint32_t i = 0; i < NOU3_MCU_WORDS(NoU3_McuGains) * NOU3_MCU_MOTORS; i++)
+                dst[i] = src[i];
+            if (link.config.seq == configSeq) {
+                for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++)
+                    gains[i] = incoming[i];
+                lastConfigSeq = configSeq;
+            }
+        }
+
+        // ---- once per millisecond: speed estimate, then the control loops
+        if (now != lastControlMs) {
+            lastControlMs = now;
+            velocity_update();
+            control_update();
         }
 
         // ---- LED
@@ -564,6 +687,9 @@ int main(void)
             lastPublishMs = now;
             uint32_t n = link.statusIndex ^ 1u;
             volatile NoU3_McuStatus *s = &link.status[n];
+            uint32_t shunt[NOU3_MCU_MOTORS];
+            shunt_check();
+            shunt_sums(shunt);
 
             s->seq = ++statusSeq[n];  // odd: write in progress
             s->uptimeMs = now;
@@ -572,11 +698,10 @@ int main(void)
             s->flags = (hostAlive ? NOU3_MCU_FLAG_HOST_ALIVE : 0) |
                        (ledOn ? NOU3_MCU_FLAG_LED_ON : 0);
             s->echo = echo;
-            uint32_t shunt[NOU3_MCU_MOTORS];
-            shunt_check();
-            shunt_sums(shunt);
             for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++) {
                 s->position[i] = enc_position[i];
+                s->velocity[i] = velocity_q8[i] >> 8;
+                s->output[i] = motor_output[i];
                 s->shunt[i] = shunt[i] > shunt_zero[i] ? shunt[i] - shunt_zero[i] : 0;
             }
             s->seq = ++statusSeq[n];  // even: complete

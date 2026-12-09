@@ -259,8 +259,7 @@ Still to do:
       use different pins and two more interrupt vectors.
 - [ ] Find the edge-rate ceiling. This motor peaks at 3.2k counts/s; a fast
       N20 can produce several times that, on four ports at once.
-- [ ] Velocity (counts per second) from the MCU, for both this API and
-      Phase 5.
+- [x] Velocity: `getVelocity()`, added in Phase 5.
 - [ ] Confirm the count direction matches a NoU3.6 running the same sketch.
 
 ### Phase 4 - current sensing - working on port 1 (2026-12-09)
@@ -313,10 +312,56 @@ converting with its old settings, and it then ignores new configuration. The
 firmware pulses the ADC and DMA reset bits in RCC before setting them up. Also,
 route the ADC's DMA request explicitly in `SYSCFG_CFGR3`.
 
-### Phase 5 - closed loop on the MCU (optional, after 2-4)
+### Phase 5 - closed loop on the MCU - working on port 1 (2026-12-09)
 
-- Velocity / position control run on the PY32 at a fixed rate, with setpoints
-  and gains sent over the link.
+In place on this branch:
+
+- Firmware v7: a 1 kHz control loop per motor, in integer maths.
+  - Speed estimate: counts per millisecond, low-pass filtered (32 ms).
+  - Velocity mode: `kF * target + kP * error + integral`.
+  - Position mode: `kP * error + integral - kD * speed`.
+  - Anti-wind-up: the integral freezes while the other terms already demand
+    full output, and is cleared on a mode change.
+  - Closed-loop modes always drive with slow decay (brake-mode PWM), which
+    responds in proportion; coast-mode PWM has a dead zone.
+  - The failsafe drops every motor back to plain output, coasting.
+- Link v6: a mode per motor (the command value means output, target speed or
+  target position); gains in their own block, sent only when they change or
+  after a PY32 restart; measured speed and the output actually applied in the
+  status block.
+- Library, `NoU_Motor`: `setVelocityPID()`, `setPositionPID()`,
+  `setVelocity()`, `setPosition()`, `getVelocity()`. `set()` returns to plain
+  output. Position targets use the same zero as `getPosition()`, so
+  `resetPosition()` and PY32 restarts are handled. On older boards these do
+  nothing and `getVelocity()` returns 0.
+- `getCurrent()` now divides by the output the firmware is applying, so it is
+  right in closed-loop modes too.
+- `examples/NoU3_7_ClosedLoop`: speed and position from the Serial Monitor.
+
+Verified with the motor on port 1, unloaded, at 7.1 V (full output is about
+2900 counts/s):
+
+- [x] No gains set: no movement.
+- [x] Velocity (kP 0.0006, kI 0.006, kF 1/2932): settles on 200, 500, 1500,
+      2500 and -1500 counts/s, holding within about +-20 counts/s. Roughly
+      200 ms to get there.
+- [x] Position (kP 0.008, kI 0.05, kD 0.0004): moves of 100 to 4000 counts
+      end within 7 counts, with 45-110 counts of overshoot, in 0.5-1.9 s.
+      Without kI the same moves stop about 20 counts off.
+- [x] `resetPosition()` while holding, then a new target, goes to the right place.
+- [x] Returning to `set(0)` releases the motor.
+- [x] No link errors or MCU restarts.
+
+Still to do:
+
+- [ ] Everything above is one unloaded motor. Tune and test on a real
+      mechanism (an arm, a drivetrain); expect different gains.
+- [ ] The position loop has no speed or acceleration limit: a far-away target
+      means full output until it gets close.
+- [ ] `getVelocity()` and the closed-loop calls ignore `setInverted()`, like
+      `getPosition()` always has. Decide whether inversion should apply.
+- [ ] Ports 2-8.
+- [ ] Drivetrain-level use (e.g. velocity-controlled `NoU_Drivetrain`).
 
 ### Phase 6 - the rest of the board
 
