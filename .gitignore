@@ -8,3 +8,6 @@ tools/.build_motorparty/
 
 # Python bytecode cache (appears if a tools script is ever imported)
 __pycache__/
+
+# PY32 motor MCU firmware build output (firmware/motor-mcu/build.py)
+firmware/motor-mcu/build/

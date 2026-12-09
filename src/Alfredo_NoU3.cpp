@@ -8,6 +8,9 @@
 
 PCA9685 pca9685;
 
+NoU3_MotorMCU MotorMCU_A(PIN_MCU_A_SWCLK, PIN_MCU_A_SWDIO);
+NoU3_MotorMCU MotorMCU_B(PIN_MCU_B_SWCLK, PIN_MCU_B_SWDIO);
+
 // IMU drivers from the AlfredoFusion library. They output chip axes; the
 // NoU3 board convention is applied in updateLSM6() / updateMMC5().
 AlfredoLSM6 LSM6;
@@ -147,10 +150,46 @@ void NoU_Agent::begin()
 
 void NoU_Agent::beginMotors()
 {
-    pca9685.setupSingleDevice(Wire1, 0x40);
-    pca9685.setupOutputEnablePin(12);
-    pca9685.enableOutputs(12);
-    pca9685.setToFrequency(1526);
+    // Boards up to the NoU3.6 drive their motors from a PCA9685 on the IMU
+    // I2C bus. The NoU3.7 has two PY32 motor MCUs instead, and reuses the
+    // PCA9685's output-enable GPIO as an SWD pin - so find out which board
+    // this is before touching any motor pins.
+    Wire1.beginTransmission(0x40);
+    if (Wire1.endTransmission() == 0)
+    {
+        hardware = NOU3_HARDWARE_PCA9685;
+        pca9685.setupSingleDevice(Wire1, 0x40);
+        pca9685.setupOutputEnablePin(12);
+        pca9685.enableOutputs(12);
+        pca9685.setToFrequency(1526);
+        return;
+    }
+
+    hardware = beginMotorMCUs() ? NOU3_HARDWARE_MOTOR_MCU : NOU3_HARDWARE_UNKNOWN;
+}
+
+bool NoU_Agent::beginMotorMCUs()
+{
+    // One reset line is shared by both MCUs. Pulse it so they start from a
+    // known state (motors off) no matter what the ESP32 was doing before,
+    // then let go: the line has pull-ups and ~200 nF, so give it time to rise.
+    pinMode(PIN_MCU_NRST, OUTPUT);
+    digitalWrite(PIN_MCU_NRST, LOW);
+    delay(2);
+    pinMode(PIN_MCU_NRST, INPUT_PULLUP);
+    delay(30);
+
+    bool okA = MotorMCU_A.begin();
+    bool okB = MotorMCU_B.begin();
+
+    if (!okA && !okB)
+    {
+        // Nothing there (not a NoU3.7): stop driving the pins.
+        MotorMCU_A.swd.end();
+        MotorMCU_B.swd.end();
+        pinMode(PIN_MCU_NRST, INPUT);
+    }
+    return okA && okB;
 }
 
 void NoU_Agent::beginIMUs()
@@ -379,6 +418,11 @@ void NoU_Motor::beginEncoder(int8_t pinA, int8_t pinB)
 
     if (pinA == -1 || pinB == -1)
     {
+        // On the NoU3.7 the encoder ports are wired to the motor MCUs, not
+        // to the ESP32, and the old default pins are now the SWD link.
+        if (NoU3.getHardware() == NOU3_HARDWARE_MOTOR_MCU)
+            return;
+
         if (this->motorPort < 2 || this->motorPort > 7)
             return;
 

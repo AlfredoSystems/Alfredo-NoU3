@@ -12,6 +12,7 @@
 
 #include "Alfredo_NoU3_PCA9.h"
 #include "Alfredo_NoU3_encoder.h"
+#include "Alfredo_NoU3_MotorMCU.h"
 
 // The IMU sensor fusion class now lives in the AlfredoFusion library.
 typedef AlfredoVQF NoU3_VQF;
@@ -35,6 +36,14 @@ const int RSL_PIN = 45;
 
 const int PIN_INTERRUPT_LSM6 = 48;
 const int PIN_INTERRUPT_MMC5 = 47;
+
+// NoU3.7 only: SWD pins of the two PY32F030 motor MCUs, and their shared
+// reset line. On older boards these GPIOs are encoder / PCA9685 pins.
+const int PIN_MCU_A_SWCLK = 10;
+const int PIN_MCU_A_SWDIO = 11;
+const int PIN_MCU_B_SWCLK = 12;
+const int PIN_MCU_B_SWDIO = 13;
+const int PIN_MCU_NRST = 14;
 
 // IMU configuration (see beginIMUs)
 const float LSM6_SAMPLE_RATE_HZ = 104;  // accel + gyro ODR
@@ -62,6 +71,13 @@ typedef enum {
     LIGHT_CALIBRATING
 } serviceLightState;
 
+// Which motor hardware NoU3.begin() found.
+typedef enum {
+    NOU3_HARDWARE_UNKNOWN = 0,  // nothing answered (or begin() not called yet)
+    NOU3_HARDWARE_PCA9685,      // NoU3.6 and earlier: PCA9685 PWM chip
+    NOU3_HARDWARE_MOTOR_MCU     // NoU3.7: two PY32F030 motor MCUs
+} NoU3_Hardware;
+
 typedef enum {
     DRIVE_TWO_MOTORS = 0,
     DRIVE_FOUR_MOTORS = 1
@@ -72,6 +88,14 @@ class NoU_Agent {
 		void begin();
 
 		void beginMotors();
+
+        // NoU3.7: reset both PY32 motor MCUs, update their firmware if it
+        // differs from the copy in this library, and start them. Called by
+        // beginMotors() when no PCA9685 is found. Returns true if both are up.
+        bool beginMotorMCUs();
+
+        // Which generation of board this is, detected in beginMotors().
+        NoU3_Hardware getHardware() { return hardware; }
 		void beginIMUs();
         bool updateIMUs() __attribute__((unavailable("Delete this function call, this function is obsolete and removed. IMU updates are now automatic.")));
         bool updateLSM6();
@@ -117,6 +141,7 @@ class NoU_Agent {
         volatile serviceLightState stateServiceLight;
 
     private:
+        NoU3_Hardware hardware = NOU3_HARDWARE_UNKNOWN;
         float yawReference = 0;  // published yaw = filter yaw - this (guarded by the IMU spinlock)
         uint32_t fusionLastEdgeUs = 0;  // previous data-ready edge timestamp
 };
@@ -198,3 +223,7 @@ extern AlfredoLSM6 LSM6;
 extern AlfredoMMC5983 MMC5;
 
 extern PCA9685 pca9685;
+
+// NoU3.7 motor MCUs: A drives motor ports 1-4, B drives 5-8.
+extern NoU3_MotorMCU MotorMCU_A;
+extern NoU3_MotorMCU MotorMCU_B;
