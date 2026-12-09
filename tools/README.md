@@ -18,6 +18,27 @@ plug in → it flashes → unplug → plug in the next → repeat.
   Windows assigns a new COMx per board and never reclaims it. After you unplug a
   board, the flasher removes that dead port so your device list stays clean.
 
+## NoU3.7 boards
+
+The same flasher and the same MotorParty binary work for every NoU3. On a
+NoU3.7 there is more to see:
+
+- **The motor MCUs program themselves.** The first time MotorParty runs on a
+  new NoU3.7 it programs the board's two motor MCUs (about a third of a
+  second). Nothing extra to flash.
+- **Two yellow LEDs blink once a second** when the motor MCUs are running, one
+  beside each MCU. Both must blink.
+- **Fast-flashing service light = FAIL.** If either motor MCU did not start,
+  MotorParty flashes the service light quickly and does not drive the motors.
+  The Serial Monitor (115200 baud) says which MCU failed and why.
+- **Per-sweep report.** After every motor sweep it prints each port's encoder
+  position and peak motor current, and the link error count (should stay 0).
+  With encodered motors on the fixture, a port whose position never changes
+  or whose current stays at 0.00 is a failed port.
+
+After flashing through boot mode the board stays in boot mode, so unplug it
+and power it up again to run the test.
+
 ## Requirements
 
 Everything below is already installed on the QA machine:

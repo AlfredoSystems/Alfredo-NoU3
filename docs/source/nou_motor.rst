@@ -3,7 +3,9 @@ NoU_Motor
 
 .. cpp:class:: NoU_Motor
 
-	Controls the output to one of the motor ports on the NoU. The duty cycle of the 39 kHz PWM signal generated has 10 bits of precision (i.e. 0...1023).
+	Controls the output to one of the motor ports on the NoU3.
+
+	The same code runs on every NoU3. On the NoU3.7 the motors are driven by two on-board motor MCUs with silent 24 kHz PWM; earlier boards use a PCA9685 at about 1.5 kHz. Functions marked **NoU3.7 only** do nothing on earlier boards.
 
 	**Public Functions**
 
@@ -25,7 +27,7 @@ NoU_Motor
 		   
 	.. cpp:function:: void set(float output)
 	
-		Sets the power being applied to the motor and the direction of spin. Affects the state of the motor by changing it to ``FORWARD`` or ``BACKWARD``, but never ``BRAKE`` or ``RELEASE`` (see :cpp:func:`setState` for more information on these motor states).
+		Sets the power being applied to the motor and the direction of spin. On a NoU3.7 a positive output makes the terminal marked ``+`` positive. Also ends any closed-loop control started with :cpp:func:`setVelocity` or :cpp:func:`setPosition`.
 
 		:param float output: `-1...1` The percentage of power to apply to the motor. The sign reverses the direction.
 		
@@ -37,35 +39,22 @@ NoU_Motor
 			
 		Sets ``myMotor`` to spin in reverse at half speed.
 	
-	.. cpp:function:: void setPower(uint16_t power)
-	
-		Sets the power being applied to the motor, not affecting the direction the motor spins. To control motor spin direction when using this function, use :cpp:func:`setState`.
-		
-		:param uint16_t power: `0...1023` The duty cycle to send to the motor drivers, with 1023 being 100%.
-		
-		.. warning::
-		
-			This function is left public mainly to help with debugging issues with motor movement because it's a bit closer to the hardware than :cpp:func:`set`, allowing users to set the duty cycle with explicit 10-bit precision. It shouldn't be used on complete projects, but instead when you're not sure why a motor isn't behaving correctly and want to bypass any filtering you've applied to the :cpp:func:`set` function (i.e using :cpp:func:`setInputExponent`, :cpp:func:`setMaximumInput`, :cpp:func:`setInverted`, etc.).
-		
-	.. cpp:function:: void setState(uint8_t state)
-	
-		Sets the state of the motor, changing the behaviour of subsequent calls to :cpp:func:`setPower`. Typical usage of this function is to set the motor to the brake or release states. Generally, this function shouldn't be used to set the state to forward or backward, as :cpp:func:`set` accomplishes that behaviour based on the sign of its parameter.
-	
-		:param uint8_t state: The state to set the motor to. The possible inputs are defined as the following macros:  ``FORWARD``, ``BACKWARD``, ``BRAKE``, and ``RELEASE``.
-		
-		**Example usage:**
-		
-		::
-		
-			myMotor.setState(BRAKE);
-			
-		Sets ``myMotor`` to brake mode. This state would be cleared the next time :cpp:func:`set` is called.
-		
-			.. seealso::
+	.. cpp:function:: void setBrakeMode(bool isBrakeMode)
 
-				`This more technical explanation <DecayModes_>`_ of how the brake (slow decay) and release (fast decay) states work.
-		
-	
+		Chooses what the motor does during the off part of each PWM cycle, and when the output is 0.
+
+		:param bool isBrakeMode: If ``true``, the motor brakes (slow decay): it stops quickly and its speed follows the output closely, even at low outputs. If ``false`` (the default), the motor coasts (fast decay): it spins down freely, and low outputs may not move it at all.
+
+		**Example usage:**
+
+		::
+
+			myMotor.setBrakeMode(true);
+
+		.. seealso::
+
+			`This more technical explanation <DecayModes_>`_ of how the brake (slow decay) and coast (fast decay) modes work.
+
 	.. cpp:function:: void setInverted(bool isInverted)
 	
 		Sets whether the motor should always spin in the direction opposite of standard. This function is usually meant to be used called just once during setup, not repeatedly during operation. To switch the direction of a motor dynamically, use the :cpp:func:`set` function.
@@ -79,12 +68,6 @@ NoU_Motor
 			myMotor.setInverted(true);
 			
 		Sets ``myMotor`` to be inverted.
-	
-	.. cpp:function:: bool isInverted()
-	
-		Gets whether the motor has been set as inverted using the :cpp:func:`setInverted` function.
-		
-		:return: Returns ``true`` if the motor has be set as inverted; ``false`` otherwise.
 	
 	.. cpp:function:: void setMinimumOutput(float minimumOutput)
 	
@@ -118,10 +101,109 @@ NoU_Motor
 		
 		.. note:: For motors in a ``NoU_Drivetrain``, the ``setDeadband`` method of the ``NoU_Drivetrain`` class should be used, not this one.
 	
-	.. cpp:function:: float getOutput()
-	
-		Gets the current percentage of power being delivered to the motor. Updates when :cpp:func:`set` and :cpp:func:`setPower` are called.
-		
-		:return: `-1...1` The percentage of power being delivered to the motor, with negative values representing the reverse direction
-	
+	.. cpp:function:: void setMotorCurve(float minimumOutput, float maximumOutput, float deadband, float exponent)
+
+		Sets :cpp:func:`setMinimumOutput`, :cpp:func:`setMaximumOutput`, :cpp:func:`setDeadband` and :cpp:func:`setExponent` in one call.
+
+	**Encoders**
+
+	.. cpp:function:: void beginEncoder(int8_t pinA = -1, int8_t pinB = -1)
+
+		Starts reading this motor's encoder. Call it after ``NoU3.begin()``.
+
+		With no arguments it uses the encoder port that belongs to this motor port: every port, 1-8, on a NoU3.7, and ports 2-7 on earlier boards. Pass two ESP32 GPIO numbers to read an encoder wired somewhere else.
+
+		**Example usage:**
+
+		::
+
+			myMotor.beginEncoder();
+
+	.. cpp:function:: int32_t getPosition()
+
+		Gets how far the motor has turned since :cpp:func:`resetPosition` was last called, in encoder counts (four counts per encoder cycle). On a NoU3.7 the position counts up while the motor is given a positive output, and the value is refreshed about 100 times a second.
+
+		:return: The position in encoder counts.
+
+	.. cpp:function:: void resetPosition()
+
+		Makes the current position zero.
+
+	.. cpp:function:: float getVelocity()
+
+		**NoU3.7 only.** Gets how fast the motor is turning, smoothed over about 30 ms. Needs :cpp:func:`beginEncoder`.
+
+		:return: The speed in encoder counts per second. 0 on earlier boards.
+
+	**Current sensing (NoU3.7 only)**
+
+	.. cpp:function:: void beginCurrentSense()
+
+		Makes current readings refresh about 100 times a second instead of 20. Not needed if :cpp:func:`beginEncoder` has been called on any motor on the same side of the board (ports 1-4, or ports 5-8).
+
+	.. cpp:function:: float getCurrent()
+
+		Gets the current through the motor while it is being driven. It rises with load and is highest when the motor is stalled, which makes it useful for detecting that a mechanism has hit something.
+
+		It reads 0 whenever the output is 0, including while the motor brakes to a stop, because the board cannot measure current then.
+
+		:return: The current in amps. 0 on earlier boards.
+
+	**Closed-loop control (NoU3.7 only)**
+
+	The NoU3.7's motor MCUs can hold a motor at a speed or drive it to a position by themselves, 1000 times a second, so the control does not depend on how fast ``loop()`` runs. The motor needs an encoder (:cpp:func:`beginEncoder`), and gains must be set first: they start at 0, which does nothing.
+
+	Speeds are in encoder counts per second and positions in encoder counts, the same as :cpp:func:`getPosition`. These functions work in the motor's own direction and ignore :cpp:func:`setInverted`. They always drive in brake mode. Calling :cpp:func:`set` returns the motor to plain output.
+
+	Gains depend on the motor and on what it is attached to. See the **NoU3_7_ClosedLoop** example for starting values and how to tune them.
+
+	.. cpp:function:: void setVelocityPID(float kP, float kI, float kF)
+
+		Sets the gains used by :cpp:func:`setVelocity`:
+
+		``output = kF * target + kP * error + kI * (error added up over time)``
+
+		where ``error = target - measured speed`` and ``output`` is on the same -1...1 scale as :cpp:func:`set`.
+
+		:param float kP: Output per count/second of error.
+		:param float kI: Output per count/second of error, per second it persists.
+		:param float kF: Output per count/second of target. A good first value is 1 divided by the motor's speed at full output.
+
+	.. cpp:function:: void setPositionPID(float kP, float kI, float kD)
+
+		Sets the gains used by :cpp:func:`setPosition`:
+
+		``output = kP * error + kI * (error added up over time) - kD * measured speed``
+
+		where ``error = target - position``.
+
+		:param float kP: Output per count of error.
+		:param float kI: Output per count of error, per second it persists.
+		:param float kD: Output removed per count/second of speed. Reduces overshoot.
+
+	.. cpp:function:: void setVelocity(float countsPerSecond)
+
+		Holds the motor at a speed. Negative values turn it the other way.
+
+		**Example usage:**
+
+		::
+
+			myMotor.beginEncoder();
+			myMotor.setVelocityPID(0.0006, 0.006, 0.00034);
+			myMotor.setVelocity(1500);
+
+	.. cpp:function:: void setPosition(int32_t counts)
+
+		Drives the motor to a position and holds it there. There is no speed limit: a far-away target means full output until the motor gets close.
+
+		**Example usage:**
+
+		::
+
+			myMotor.beginEncoder();
+			myMotor.setPositionPID(0.008, 0.05, 0.0004);
+			myMotor.resetPosition();
+			myMotor.setPosition(2000);
+
 .. _DecayModes: https://www.allaboutcircuits.com/technical-articles/difference-slow-decay-mode-fast-decay-mode-h-bridge-dc-motor-applications/

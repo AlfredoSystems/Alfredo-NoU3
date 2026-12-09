@@ -363,15 +363,44 @@ Still to do:
 - [ ] Ports 2-8.
 - [ ] Drivetrain-level use (e.g. velocity-controlled `NoU_Drivetrain`).
 
-### Phase 6 - the rest of the board
+### Phase 6 - the rest of the board - done except photos (2026-12-09)
 
-- Confirm the ESP32-S3-MINI-1 flash/PSRAM variant against the `alfredo-nou3`
-  board definition in the esp32 core.
-- Magnetometer: already skipped when absent; remove it from the 3.7 docs.
-- MotorParty / the FVT flasher: test all 8 ports, both MCU links and LEDs,
-  encoders and current sense; report which hardware was detected.
-- Docs: hardware page, pinout images, 8 encoder ports, current sensing, and
-  the "PY32s update themselves" behaviour.
+- [x] ESP32-S3-MINI-1 against the `alfredo-nou3` board definition: the module
+      on the prototype has 8 MB of flash, which is what the definition and its
+      partition tables assume, and the definition does not turn PSRAM on, so
+      the PSRAM-less module boots as is. No board-definition change needed.
+- [x] Magnetometer: the library already skips it when absent; the hardware
+      page now says the 3.7 has none.
+- [x] MotorParty: detects the board, checks both motor MCUs at startup
+      (flashing the service light fast and refusing to drive if one failed),
+      and on a 3.7 prints each port's encoder position, peak current and the
+      link error count after every sweep. Runs on the prototype; the FVT
+      build compiles. Behaviour on PCA9685 boards is unchanged apart from
+      one line naming the board.
+- [x] `tools/README.md`: what a NoU3.7 looks like on the production flasher
+      (self-programming motor MCUs, the two yellow LEDs, the fail indication,
+      the per-sweep report).
+- [x] Docs, hardware page: a NoU3.7 section (8 encoder ports, current
+      sensing, closed-loop control, silent PWM, polarity, motor MCUs
+      programming themselves, the failsafe).
+- [x] Docs, API reference: `NoU_Motor` gains the encoder, current-sense and
+      closed-loop functions and `setBrakeMode` / `setMotorCurve`; `NoU_Agent`
+      gains `getHardware` and `stopMotors`. The motor page also listed four
+      functions the library does not have (`setPower`, `setState`,
+      `isInverted`, `getOutput`); those entries are removed. Sphinx builds
+      with no new warnings.
+
+Still to do:
+
+- [ ] Photos / pinout images of the NoU3.7 for the hardware page (the page
+      still shows the older board), including where E1-E8 and the yellow
+      LEDs are.
+- [ ] The encoder-port pinout on the hardware page is written for the older
+      boards; check its pin numbering against the 3.7 connector.
+- [ ] Run the FVT build through `flash_motorparty.py` on a fresh 3.7 on the
+      real fixture, with motors on all eight ports.
+- [ ] Force a motor-MCU failure once (e.g. hold a PY32 in reset) to see the
+      fail indication for real.
 
 ### Phase 7 - merge and release
 

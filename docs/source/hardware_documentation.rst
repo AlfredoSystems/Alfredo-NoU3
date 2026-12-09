@@ -6,8 +6,9 @@ Overview
 `The NoU3 <https://www.alfredosys.com/products/alfredo-nou3/>`_ is a versatile all-in-one robot control PCB. With an ESP32-S3 as the brain, it features:
 
 * Eight DC motor ports
-* Six encoder ports
-* Built-in accelerometer, gyroscope, and magnetometer
+* Six encoder ports (eight on the NoU3.7)
+* Built-in accelerometer and gyroscope (plus a magnetometer before the NoU3.7)
+* Current sensing on every motor port (NoU3.7)
 * USB-C for reliable code upload
 * Four easy-to-use servo ports (which can be increased to a max of six)
 * Qwiic compatible!
@@ -42,6 +43,24 @@ Each encoder port uses the following pinout of a 6-pin JST-SH connector:
 * pin 5: Encoder Pin B
 * pin 6: GND
 
+NoU3.7 Motor Control
+--------------------
+The NoU3.7 drives its motors differently from earlier NoU3s, and adds to what each port can do. Code written for an earlier NoU3 runs on it unchanged: the library detects the board and does the right thing.
+
+* **Eight encoder ports, E1-E8.** Every motor port has one.
+* **Current sensing on every port.** The board measures the current each motor draws, which shows when a mechanism is stalled.
+* **Closed-loop control.** The board can hold a motor at a speed, or drive it to a position, by itself.
+* **Silent motors.** The motors are driven at 24 kHz, above the range of hearing, so they do not whine.
+* **A positive output makes the terminal marked + positive.** The ``+`` and ``-`` labels for each port are on the bottom of the board.
+
+These are handled by two small microcontrollers ("motor MCUs") next to the motor drivers: one for ports 1-4 and one for ports 5-8. Each has a yellow LED that blinks once a second while it is running.
+
+The motor MCUs get their program from the NoU3 library. The first time a sketch runs on a new NoU3.7, and the first time after the library is updated, ``NoU3.begin()`` programs them. It takes about a third of a second and needs nothing from you.
+
+As a safety measure, the motor MCUs stop all motors within a quarter of a second if the ESP32-S3 stops talking to them, for example if a sketch crashes.
+
+See the :cpp:class:`NoU_Motor` reference for the functions, and the **NoU3_7_ClosedLoop** example.
+
 Servos and GPIO
 ---------------
 The NoU3 has four servo headers designed for 9g and 50g hobby servos. The Servo Pins provide signals from the ESP32-S3.
@@ -59,7 +78,7 @@ IMUs
 
 .. image:: images/nou3-servos.jpg
 
-The NoU3 has two Inertial Measurement Units (IMUs), that together can measure 9 Degrees of Freedom (DoFs). The MMC5983MA chip (Mag IMU) can measure the ambient magnetic field in X, Y, and Z directions. The LSM6DSOX chip (Gyro IMU) can measure the angular rotation of the NoU3 in the pitch, roll, and yaw directions, as well as the linear acceleration felt by the NoU3 in the X, Y, and Z directions.
+Before the NoU3.7, the NoU3 has two Inertial Measurement Units (IMUs), that together can measure 9 Degrees of Freedom (DoFs). The NoU3.7 has only the Gyro IMU; the library never used the magnetometer for orientation, so angles work the same on every board. The MMC5983MA chip (Mag IMU) can measure the ambient magnetic field in X, Y, and Z directions. The LSM6DSOX chip (Gyro IMU) can measure the angular rotation of the NoU3 in the pitch, roll, and yaw directions, as well as the linear acceleration felt by the NoU3 in the X, Y, and Z directions.
 
 If you are using the NoU3 library, then the library will automatically use angular rotation measurements to calculate changes in angle in the pitch, roll, and yaw directions. See the **PestoLink_HolonomicBot.ino** example for more information.
 
