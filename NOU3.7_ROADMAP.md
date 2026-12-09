@@ -149,7 +149,7 @@ Note for testing: after an upload over the ROM USB port the ESP32-S3 stays in
 download mode; press RESET (or use esptool `--after watchdog-reset`) to start
 the sketch.
 
-### Phase 2 - motors - implemented, bench-tested with outputs at zero (2026-12-09)
+### Phase 2 - motors - working on port 1; frequency and direction to decide
 
 In place on this branch:
 
@@ -180,13 +180,43 @@ Verified on the prototype without driving anything:
       takes about 0.7 ms at the default.
 - [x] Re-flashing a running, watchdog-armed chip works (about 110 ms).
 
-Still to do, needs motors attached:
+Verified with an encodered motor on port 1 at 7.9 V (2026-12-09), watching the
+encoder pins over SWD:
 
-- [ ] Run MotorParty: every port turns, direction matches the `+` / `-` silk.
-- [ ] Brake mode vs coast mode behave as on a 3.6.
-- [ ] Unplug-the-ESP32 style test: motors stop within 250 ms when commands stop.
-- [ ] Scope one output: 20 kHz, clean edges, full range reaches 100 %.
-- [ ] Link error counters stay at zero with motors running at stall current.
+- [x] Forward and reverse both run, at matching speeds; full scale reaches the
+      same speed in coast and brake mode.
+- [x] Brake mode stops the motor about ten times sooner than coast mode.
+- [x] Failsafe: with commands stopped the motor is released at 250 ms and
+      picks up again when commands resume.
+- [x] No link errors and no MCU restarts with the motor running.
+- [x] MotorParty runs on the board.
+
+Measured speed (encoder edges in 700 ms) against commanded output:
+
+| Output | Brake, 20 kHz | Coast, 20 kHz | Coast, 1.5 kHz |
+|---|---|---|---|
+| 0.15 | 0 | 0 | 0 |
+| 0.30 | 532 | 0 | 0 |
+| 0.50 | 944 | 377 | 764 |
+| 0.75 | 1480 | 1243 | 1377 |
+| 1.00 | 1964 | 1913 | 2011 |
+
+Brake mode is close to linear. Coast mode has a dead zone up to roughly 0.3-0.4
+at any frequency - that is how fast-decay PWM behaves, and the PCA9685 boards
+have it too - but 20 kHz makes it weaker in the middle of the range than the
+1.5 kHz the older boards run at.
+
+Open questions:
+
+- [ ] **PWM frequency.** 20 kHz is silent but gives less mid-range speed in
+      coast mode than a 3.6. Matching the 3.6 (about 1.5 kHz) makes existing
+      robot code feel the same; a setting could offer both.
+- [ ] **Direction.** A positive output makes the `+` terminal positive, and on
+      port 1 the encoder then counts down (A = PF0, B = PF1). Compare the
+      spin direction with a 3.6 running the same sketch, and decide the
+      encoder sign in Phase 3.
+- [ ] Ports 2-8 have only been checked at zero output.
+- [ ] Scope one output: frequency, edges, link behaviour at stall current.
 
 Lesson worth keeping: on this PY32 the watchdog does not start its own
 oscillator. `RCC_CSR.LSION` has to be set first, or the firmware hangs waiting
