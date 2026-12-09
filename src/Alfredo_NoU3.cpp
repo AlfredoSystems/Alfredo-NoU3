@@ -23,6 +23,7 @@ TaskHandle_t lsm6_task_handle = NULL;
 TaskHandle_t mmc5_task_handle = NULL;
 TaskHandle_t service_light_task_handle = NULL;
 TaskHandle_t monitor_task_handle = NULL;
+TaskHandle_t motor_mcu_task_handle = NULL;
 
 // Spinlock protecting all public IMU data fields (acceleration, gyroscope,
 // magnetometer, roll, pitch, yaw). Writers use portENTER_CRITICAL; readers
@@ -84,6 +85,19 @@ void taskUpdateMMC5(void *pvParameters)
         // Block until the data-ready edge (100 Hz), with a fallback poll.
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
         NoU3.updateMMC5();
+    }
+}
+
+// NoU3.7: keeps both motor MCUs supplied with the current command (which is
+// also the heartbeat their motor failsafe watches for) and refreshes their
+// status. All SWD traffic after begin() happens here.
+void taskMotorMCULink(void *pvParameters)
+{
+    while (true)
+    {
+        MotorMCU_A.service();
+        MotorMCU_B.service();
+        vTaskDelay(pdMS_TO_TICKS(5));
     }
 }
 
@@ -165,7 +179,9 @@ void NoU_Agent::beginMotors()
         return;
     }
 
-    hardware = beginMotorMCUs() ? NOU3_HARDWARE_MOTOR_MCU : NOU3_HARDWARE_UNKNOWN;
+    // Still a NoU3.7 if only one MCU came up; its four ports keep working.
+    beginMotorMCUs();
+    hardware = (MotorMCU_A.isReady() || MotorMCU_B.isReady()) ? NOU3_HARDWARE_MOTOR_MCU : NOU3_HARDWARE_UNKNOWN;
 }
 
 bool NoU_Agent::beginMotorMCUs()
@@ -188,7 +204,13 @@ bool NoU_Agent::beginMotorMCUs()
         MotorMCU_A.swd.end();
         MotorMCU_B.swd.end();
         pinMode(PIN_MCU_NRST, INPUT);
+        return false;
     }
+
+    // Created once and never deleted; service() does nothing for an MCU
+    // that did not come up.
+    if (motor_mcu_task_handle == NULL)
+        xTaskCreatePinnedToCore(taskMotorMCULink, "taskMotorMCULink", 4096, NULL, 2, &motor_mcu_task_handle, 1);
     return okA && okB;
 }
 
@@ -347,6 +369,12 @@ void NoU_Agent::calibrateIMUs()
 
 void NoU_Agent::stopMotors()
 {
+    if (hardware == NOU3_HARDWARE_MOTOR_MCU)
+    {
+        MotorMCU_A.stopMotors();
+        MotorMCU_B.stopMotors();
+        return;
+    }
     pca9685.setAllChannelsDutyCycle(0);
 }
 
@@ -454,6 +482,15 @@ void NoU_Motor::set(float output)
     float motorPower = applyCurve(output);
     if (inverted)
         motorPower = motorPower * -1;
+
+    // NoU3.7: ports 1-4 are on motor MCU A, 5-8 on MCU B. The MCU firmware
+    // turns the signed power into PWM, coasting or braking as asked.
+    if (NoU3.getHardware() == NOU3_HARDWARE_MOTOR_MCU)
+    {
+        NoU3_MotorMCU &mcu = (this->motorPort <= 4) ? MotorMCU_A : MotorMCU_B;
+        mcu.setMotor((this->motorPort - 1) % 4, motorPower, brakeMode);
+        return;
+    }
 
     float pinZeroDuty = 0;
     float pinOneDuty = 0;

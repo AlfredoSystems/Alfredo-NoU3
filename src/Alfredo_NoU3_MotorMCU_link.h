@@ -31,7 +31,7 @@
 
 #define NOU3_MCU_LINK_ADDR      0x20000000u  // start of PY32 RAM
 #define NOU3_MCU_LINK_MAGIC     0x4C37554Eu  // bytes "NU7L" in memory
-#define NOU3_MCU_LINK_VERSION   1u
+#define NOU3_MCU_LINK_VERSION   2u
 
 // Firmware identity, stored in flash right after the 48-entry vector table.
 #define NOU3_MCU_FW_HEADER_ADDR 0x080000C0u
@@ -49,16 +49,29 @@ typedef struct {
 #define NOU3_MCU_LED_ON    1u
 #define NOU3_MCU_LED_BLINK 2u
 
+// Motor outputs. Each MCU drives 4 motor ports: index 0-3 is port 1-4 on
+// MCU A and port 5-8 on MCU B.
+#define NOU3_MCU_MOTORS          4u
+#define NOU3_MCU_MOTOR_FULL      32767  // command value for 100 % duty
+
+// The firmware coasts every motor when no command has arrived for this long,
+// so the ESP32 must keep re-sending (the library's link task does).
+#define NOU3_MCU_HOST_TIMEOUT_MS 250u
+
 // ESP32 -> PY32
 typedef struct {
     uint32_t seq;            // odd while the ESP32 is mid-write
     uint32_t ledMode;        // NOU3_MCU_LED_*
     uint32_t blinkPeriodMs;  // full on+off period in NOU3_MCU_LED_BLINK mode
-    uint32_t data[4];        // free-form words, echoed back in status.echo
+    int32_t motor[NOU3_MCU_MOTORS];  // -NOU3_MCU_MOTOR_FULL..+NOU3_MCU_MOTOR_FULL;
+                             // positive makes the terminal marked + positive
+    uint32_t brakeMask;      // bit n set: motor n brakes (slow decay) during
+                             // the off part of the PWM cycle instead of coasting
+    uint32_t echo;           // free-form word, returned in status.echo
 } NoU3_McuCommand;
 
 // Bits in NoU3_McuStatus.flags
-#define NOU3_MCU_FLAG_HOST_ALIVE 0x1u  // a command arrived in the last 500 ms
+#define NOU3_MCU_FLAG_HOST_ALIVE 0x1u  // commands are arriving; motors enabled
 #define NOU3_MCU_FLAG_LED_ON     0x2u
 
 // PY32 -> ESP32
@@ -68,7 +81,7 @@ typedef struct {
     uint32_t loopCount;      // main loop iterations (shows the MCU is alive)
     uint32_t commandCount;   // commands accepted so far
     uint32_t flags;          // NOU3_MCU_FLAG_*
-    uint32_t echo[4];        // copy of the last accepted command.data
+    uint32_t echo;           // copy of the last accepted command.echo
 } NoU3_McuStatus;
 
 typedef struct {

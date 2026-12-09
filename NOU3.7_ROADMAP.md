@@ -120,10 +120,11 @@ In place on this branch:
 - `firmware/motor-mcu/`: firmware v1 (24 MHz internal clock, 1 kHz tick, LED on
   PA4, link block) and the flash loader stub.
 - `NoU3.begin()`: board detection; on a 3.7 it resets, updates and starts both
-  MCUs. `NoU_Motor::set()` does nothing on a 3.7 yet. `beginEncoder()` with
-  default pins is blocked on a 3.7 because those GPIOs are now the SWD link.
+  MCUs. `beginEncoder()` with default pins is blocked on a 3.7 because those
+  GPIOs are now the SWD link.
 - `examples/NoU3_7_MotorMCU_Link`: prints both MCUs' status, sends a counter
-  and reads it back, sets the blink period from the Serial Monitor.
+  and reads it back, sets the blink period from the Serial Monitor. It never
+  moves a motor.
 
 Bring-up checklist for the first board:
 
@@ -137,9 +138,7 @@ Bring-up checklist for the first board:
 - [x] Core reset works, and reset-and-halt stops the core exactly on its reset
       vector (PC = `Reset_Handler`), so the flash path never runs old firmware.
 - [x] Forced re-flash + verify of a running chip succeeds.
-- [ ] Speed the link up before Phase 2: lower `setClockDelay()` (scope SWCLK
-      while doing it) and drop the per-access error check to one per exchange.
-      Target well under 1 ms per MCU.
+- [x] Link sped up in Phase 2: about 0.7 ms per command + status exchange.
 - [x] Timings: `NoU3.begin()` 65 ms with nothing to flash; flashing one chip
       adds about 120 ms; one `writeCommand()` + `readStatus()` pair takes
       4.3 ms, which works out to an SWD clock near 400 kHz.
@@ -150,20 +149,48 @@ Note for testing: after an upload over the ROM USB port the ESP32-S3 stays in
 download mode; press RESET (or use esptool `--after watchdog-reset`) to start
 the sketch.
 
-### Phase 2 - motors
+### Phase 2 - motors - implemented, bench-tested with outputs at zero (2026-12-09)
 
-- Firmware: hardware PWM on all eight motor inputs (TIM1 CH1-4 and TIM3 CH1-4,
-  see the pin map), coast and brake modes, PWM frequency choice (HR8833,
-  target ~20 kHz).
-- Link v2: four signed duty values + brake flags per MCU.
-- **Failsafe**: motors coast when no command arrives for a set time, and the
-  independent watchdog resets a hung PY32. The ESP32 resetting already resets
-  both PY32s through NRST.
-- Library: `NoU_Motor::set()` picks the PCA9685 or MCU backend by detected
-  hardware; `stopMotors()`, inversion, curves and `NoU_Drivetrain` work
-  unchanged on top.
-- A background task on the ESP32 exchanges the link blocks at a fixed rate
-  (also the heartbeat), with locking so sketches can call from any task.
+In place on this branch:
+
+- Firmware v2: 20 kHz hardware PWM on all eight motor inputs (TIM1 CH1-4 and
+  TIM3 CH1-4, 1200 duty steps). Coast (fast decay) and brake (slow decay)
+  drive, matching what the PCA9685 boards do.
+- Link v2: four signed motor values and a brake mask per MCU.
+- **Failsafe**: the firmware coasts all four motors when no command has
+  arrived for 250 ms. The independent watchdog (0.5 s) resets a hung PY32,
+  which also releases the motors. The ESP32 restarting resets both PY32s
+  through NRST.
+- Library: `NoU_Motor::set()` goes to MCU A (ports 1-4) or MCU B (ports 5-8)
+  on a 3.7 and to the PCA9685 otherwise. Inversion, curves, brake mode,
+  `NoU3.stopMotors()` and `NoU_Drivetrain` sit on top unchanged. Positive
+  output makes the terminal marked `+` positive.
+- A background task on the ESP32 (every 5 ms) sends the command when it
+  changes, re-sends it every 50 ms as the heartbeat, and refreshes each MCU's
+  status every 20 ms. `set()` itself never touches the wire, so it is safe
+  from any task and returns immediately.
+
+Verified on the prototype without driving anything:
+
+- [x] Both timers running at the right period, all eight pins in timer mode
+      and low at zero output.
+- [x] Failsafe flag drops when commands stop and returns when they resume.
+- [x] Watchdog restarts a stalled PY32; the library notices and carries on.
+- [x] Link: no errors at any clock setting tried; a command + status exchange
+      takes about 0.7 ms at the default.
+- [x] Re-flashing a running, watchdog-armed chip works (about 110 ms).
+
+Still to do, needs motors attached:
+
+- [ ] Run MotorParty: every port turns, direction matches the `+` / `-` silk.
+- [ ] Brake mode vs coast mode behave as on a 3.6.
+- [ ] Unplug-the-ESP32 style test: motors stop within 250 ms when commands stop.
+- [ ] Scope one output: 20 kHz, clean edges, full range reaches 100 %.
+- [ ] Link error counters stay at zero with motors running at stall current.
+
+Lesson worth keeping: on this PY32 the watchdog does not start its own
+oscillator. `RCC_CSR.LSION` has to be set first, or the firmware hangs waiting
+on the watchdog's status register.
 
 ### Phase 3 - encoders
 

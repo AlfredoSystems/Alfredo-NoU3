@@ -216,38 +216,36 @@ bool NoU3_MotorMCU::start()
         return fail("firmware link version mismatch");
 
     _fwVersion = head[2];
-    _command.seq = 0; // the firmware starts from 0 after every reset
+    _seq = 0; // the firmware starts from 0 after every reset
+    _lastCommandMs = millis() - COMMAND_REFRESH_MS; // send the first command right away
+    _lastStatusMs = millis() - STATUS_REFRESH_MS;
+    _haveStatus = false;
+    _failuresInARow = 0;
     _error = "";
     _ready = true;
     return true;
 }
 
-bool NoU3_MotorMCU::writeCommand(const NoU3_McuCommand &command)
+// Write the whole command block. The first write makes seq odd ("being
+// written", so the firmware ignores the block), the last makes it even.
+bool NoU3_MotorMCU::writeCommand(NoU3_McuCommand &command)
 {
-    if (!_ready)
-        return false;
+    _seq += 2;
+    command.seq = _seq - 1;
 
-    uint32_t seq = _command.seq + 2; // always even when complete
-    _command = command;
-    _command.seq = seq;
-
-    // Odd seq = "being written": the firmware ignores the block until the
-    // final even seq lands.
-    const uint32_t *words = (const uint32_t *)&_command;
-    bool ok = swd.writeMem32(LINK_COMMAND, seq - 1) &&
-              swd.writeBlock32(LINK_COMMAND + 4, words + 1, NOU3_MCU_WORDS(NoU3_McuCommand) - 1) &&
-              swd.writeMem32(LINK_COMMAND, seq);
-    if (!ok)
-        _error = "command write failed";
+    swd.setAutoCheck(false);
+    bool ok = swd.writeBlock32(LINK_COMMAND, (const uint32_t *)&command, NOU3_MCU_WORDS(NoU3_McuCommand)) &&
+              swd.writeMem32(LINK_COMMAND, _seq) &&
+              swd.checkErrors();
+    swd.setAutoCheck(true);
     return ok;
 }
 
 bool NoU3_MotorMCU::readStatus(NoU3_McuStatus &status)
 {
-    if (!_ready)
-        return false;
-
-    for (int attempt = 0; attempt < 4; attempt++)
+    bool ok = false;
+    swd.setAutoCheck(false);
+    for (int attempt = 0; attempt < 3 && !ok; attempt++)
     {
         uint32_t index = 0;
         if (!swd.readMem32(LINK_STATUS_INDEX, index))
@@ -258,34 +256,144 @@ bool NoU3_MotorMCU::readStatus(NoU3_McuStatus &status)
         uint32_t seqAfter = 0;
         if (!swd.readBlock32(addr, (uint32_t *)&snapshot, NOU3_MCU_WORDS(NoU3_McuStatus)))
             break;
-        if (!swd.readMem32(addr, seqAfter))
+        if (!swd.readMem32(addr, seqAfter) || !swd.checkErrors())
             break;
 
         // Unchanged, even seq = the firmware did not touch it while we read.
         if (seqAfter == snapshot.seq && (snapshot.seq & 1) == 0)
         {
             status = snapshot;
-            return true;
+            ok = true;
         }
     }
-    _error = "status read failed";
-    return false;
+    swd.setAutoCheck(true);
+    return ok;
 }
 
-bool NoU3_MotorMCU::setLed(uint32_t ledMode, uint32_t blinkPeriodMs)
+bool NoU3_MotorMCU::service()
 {
+    if (!_ready)
+        return false;
+
+    bool ok = true;
+    uint32_t now = millis();
+
+    // ---- command: on change, and periodically as the heartbeat that keeps
+    // the firmware's motor failsafe from tripping
+    portENTER_CRITICAL(&_lock);
+    bool send = _commandChanged || (now - _lastCommandMs) >= COMMAND_REFRESH_MS;
     NoU3_McuCommand command = _command;
-    command.ledMode = ledMode;
-    command.blinkPeriodMs = blinkPeriodMs;
-    return writeCommand(command);
+    _commandChanged = false;
+    portEXIT_CRITICAL(&_lock);
+
+    if (send)
+    {
+        if (writeCommand(command))
+        {
+            _lastCommandMs = now;
+        }
+        else
+        {
+            ok = false;
+            // Try again on the next call.
+            portENTER_CRITICAL(&_lock);
+            _commandChanged = true;
+            portEXIT_CRITICAL(&_lock);
+        }
+    }
+
+    // ---- status
+    if ((now - _lastStatusMs) >= STATUS_REFRESH_MS)
+    {
+        NoU3_McuStatus status;
+        if (readStatus(status))
+        {
+            _lastStatusMs = now;
+            portENTER_CRITICAL(&_lock);
+            // Uptime going backwards means the PY32 restarted by itself.
+            if (_haveStatus && status.uptimeMs < _status.uptimeMs)
+                _mcuResets++;
+            _status = status;
+            _haveStatus = true;
+            portEXIT_CRITICAL(&_lock);
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+
+    if (ok)
+    {
+        _failuresInARow = 0;
+    }
+    else
+    {
+        _linkErrors++;
+        // A burst of failures usually means the debug port lost its state
+        // (for example the PY32 browned out). Bring it back up.
+        if (++_failuresInARow >= 5)
+        {
+            _failuresInARow = 0;
+            swd.connect();
+        }
+    }
+    return ok;
 }
 
-bool NoU3_MotorMCU::setData(uint32_t d0, uint32_t d1, uint32_t d2, uint32_t d3)
+void NoU3_MotorMCU::setMotor(uint8_t index, float output, bool brake)
 {
-    NoU3_McuCommand command = _command;
-    command.data[0] = d0;
-    command.data[1] = d1;
-    command.data[2] = d2;
-    command.data[3] = d3;
-    return writeCommand(command);
+    if (index >= NOU3_MCU_MOTORS)
+        return;
+    if (!(output >= -1.0f)) // also catches NaN
+        output = -1.0f;
+    if (output > 1.0f)
+        output = 1.0f;
+    int32_t value = (int32_t)lroundf(output * NOU3_MCU_MOTOR_FULL);
+
+    portENTER_CRITICAL(&_lock);
+    uint32_t brakeMask = brake ? (_command.brakeMask | (1u << index)) : (_command.brakeMask & ~(1u << index));
+    if (_command.motor[index] != value || _command.brakeMask != brakeMask)
+    {
+        _command.motor[index] = value;
+        _command.brakeMask = brakeMask;
+        _commandChanged = true;
+    }
+    portEXIT_CRITICAL(&_lock);
+}
+
+void NoU3_MotorMCU::stopMotors()
+{
+    portENTER_CRITICAL(&_lock);
+    for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++)
+        _command.motor[i] = 0;
+    _command.brakeMask = 0;
+    _commandChanged = true;
+    portEXIT_CRITICAL(&_lock);
+}
+
+void NoU3_MotorMCU::setLed(uint32_t ledMode, uint32_t blinkPeriodMs)
+{
+    portENTER_CRITICAL(&_lock);
+    _command.ledMode = ledMode;
+    _command.blinkPeriodMs = blinkPeriodMs;
+    _commandChanged = true;
+    portEXIT_CRITICAL(&_lock);
+}
+
+void NoU3_MotorMCU::setEcho(uint32_t value)
+{
+    portENTER_CRITICAL(&_lock);
+    _command.echo = value;
+    _commandChanged = true;
+    portEXIT_CRITICAL(&_lock);
+}
+
+bool NoU3_MotorMCU::getStatus(NoU3_McuStatus &status)
+{
+    portENTER_CRITICAL(&_lock);
+    bool have = _haveStatus;
+    status = _status;
+    portEXIT_CRITICAL(&_lock);
+    return have && _ready;
 }

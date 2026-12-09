@@ -37,6 +37,13 @@ class NoU3_SWD {
     bool readBlock32(uint32_t addr, uint32_t *buffer, size_t words);
     bool writeBlock32(uint32_t addr, const uint32_t *buffer, size_t words);
 
+    // Memory accesses are buffered by the debug port, so a failed one only
+    // shows up as an error flag afterwards. By default every call above
+    // checks that flag before returning. For a burst of accesses, turn the
+    // automatic check off, do them all, then call checkErrors() once.
+    void setAutoCheck(bool enabled) { _autoCheck = enabled; }
+    bool checkErrors();
+
     // Core control.
     bool halt();
     bool isHalted(bool &halted);
@@ -55,7 +62,8 @@ class NoU3_SWD {
     bool writeCoreRegister(uint8_t reg, uint32_t value);
 
     // Half-period delay in busy-loop iterations. 0 is as fast as the ESP32
-    // can toggle the pins; the default aims for roughly 1 MHz.
+    // can toggle the pins. The default was error-free on the NoU3.7 with
+    // margin either side (0 and 20 both work).
     void setClockDelay(uint16_t loops) { _delayLoops = loops; }
 
   private:
@@ -77,12 +85,12 @@ class NoU3_SWD {
     bool writeDP(uint8_t addr, uint32_t value) { return transfer(false, false, addr, value); }
     bool readAP(uint8_t addr, uint32_t &value) { return transfer(true, true, addr, value); }
     bool writeAP(uint8_t addr, uint32_t value) { return transfer(true, false, addr, value); }
-    bool checkStickyError();
 
     uint32_t _clkMask = 0;
     uint32_t _dioMask = 0;
     uint8_t _pinClk = 0;
     uint8_t _pinDio = 0;
-    uint16_t _delayLoops = 20;
+    uint16_t _delayLoops = 2;
+    bool _autoCheck = true;
     uint32_t _idcode = 0;
 };

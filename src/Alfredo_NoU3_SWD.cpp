@@ -31,6 +31,8 @@ static const uint32_t CSW_VALUE = 0x23000012;
 // The address auto-increment is only guaranteed within a 1 KB window.
 static const uint32_t TAR_WINDOW = 0x400;
 
+static const uint32_t WAIT_TIMEOUT_US = 200000;
+
 static const uint8_t ACK_PARITY_ERROR = 0x08; // not a wire value; see transferOnce()
 
 #define SWD_CLK_HIGH() REG_WRITE(GPIO_OUT_W1TS_REG, _clkMask)
@@ -168,13 +170,21 @@ bool NoU3_SWD::transfer(bool ap, bool read, uint8_t addr, uint32_t &data)
     uint8_t fields = (ap ? 1 : 0) | (read ? 2 : 0) | ((addr >> 2) & 1) << 2 | ((addr >> 3) & 1) << 3;
     uint8_t request = 0x81 | (fields << 1) | (__builtin_parity(fields) << 5);
 
-    for (int attempt = 0; attempt < 200; attempt++)
+    // WAIT means "busy, ask again" - the target answers that for as long as
+    // its bus is stalled, e.g. for the few ms a flash page takes to erase.
+    // So the retry limit is a time, not a count.
+    uint32_t start = micros();
+    while (true)
     {
         uint8_t ack = transferOnce(request, read, data);
         if (ack == ACK_OK)
             return true;
         if (ack == ACK_WAIT)
+        {
+            if (micros() - start > WAIT_TIMEOUT_US)
+                return false;
             continue;
+        }
         if (ack == ACK_FAULT)
         {
             // A sticky error flag is set; clear it so the port works again.
@@ -183,7 +193,6 @@ bool NoU3_SWD::transfer(bool ap, bool read, uint8_t addr, uint32_t &data)
         }
         return false;
     }
-    return false;
 }
 
 bool NoU3_SWD::connect()
@@ -226,7 +235,7 @@ bool NoU3_SWD::connect()
 
 // Memory writes are buffered by the port, so a failed access only shows up
 // as a sticky flag afterwards.
-bool NoU3_SWD::checkStickyError()
+bool NoU3_SWD::checkErrors()
 {
     uint32_t status = 0;
     if (!readDP(DP_CTRLSTAT, status))
@@ -264,7 +273,7 @@ bool NoU3_SWD::readBlock32(uint32_t addr, uint32_t *buffer, size_t words)
         addr += n * 4;
         words -= n;
     }
-    return checkStickyError();
+    return _autoCheck ? checkErrors() : true;
 }
 
 bool NoU3_SWD::writeBlock32(uint32_t addr, const uint32_t *buffer, size_t words)
@@ -285,7 +294,7 @@ bool NoU3_SWD::writeBlock32(uint32_t addr, const uint32_t *buffer, size_t words)
         addr += n * 4;
         words -= n;
     }
-    return checkStickyError();
+    return _autoCheck ? checkErrors() : true;
 }
 
 bool NoU3_SWD::readMem32(uint32_t addr, uint32_t &value)
