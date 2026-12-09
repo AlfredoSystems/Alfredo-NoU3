@@ -31,7 +31,7 @@
 
 #define NOU3_MCU_LINK_ADDR      0x20000000u  // start of PY32 RAM
 #define NOU3_MCU_LINK_MAGIC     0x4C37554Eu  // bytes "NU7L" in memory
-#define NOU3_MCU_LINK_VERSION   3u
+#define NOU3_MCU_LINK_VERSION   4u
 
 // Firmware identity, stored in flash right after the 48-entry vector table.
 #define NOU3_MCU_FW_HEADER_ADDR 0x080000C0u
@@ -57,6 +57,15 @@ typedef struct {
 // The firmware coasts every motor when no command has arrived for this long,
 // so the ESP32 must keep re-sending (the library's link task does).
 #define NOU3_MCU_HOST_TIMEOUT_MS 250u
+
+// Current sensing. Each motor port has a 0.1 ohm shunt between its H-bridge
+// and ground, read by the PY32's 12-bit ADC (3.3 V full scale). The firmware
+// adds up NOU3_MCU_SHUNT_SAMPLES readings spread evenly across the PWM cycle
+// and subtracts the zero-current reading it took at boot.
+#define NOU3_MCU_SHUNT_SAMPLES   125u
+#define NOU3_MCU_SHUNT_OHMS      0.1f
+// status.shunt[n] * this = average current through the shunt, in amps
+#define NOU3_MCU_SHUNT_AMPS_PER_COUNT (3.3f / 4095.0f / NOU3_MCU_SHUNT_SAMPLES / NOU3_MCU_SHUNT_OHMS)
 
 // ESP32 -> PY32
 typedef struct {
@@ -85,6 +94,8 @@ typedef struct {
     int32_t position[NOU3_MCU_MOTORS];  // encoder counts since the PY32 booted
                              // (4 per encoder cycle); counts up while the
                              // motor is driven with a positive output
+    uint32_t shunt[NOU3_MCU_MOTORS];    // shunt reading, averaged over whole
+                             // PWM cycles; see NOU3_MCU_SHUNT_AMPS_PER_COUNT
 } NoU3_McuStatus;
 
 typedef struct {

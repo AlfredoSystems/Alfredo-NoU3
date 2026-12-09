@@ -1,7 +1,8 @@
 // NoU3.7 motor MCU firmware (PY32F030K28, Cortex-M0+).
 //
 // Drives four DC motor ports through two HR8833 dual H-bridges, counts their
-// four quadrature encoders, blinks the yellow LED on PA4, and exchanges data
+// four quadrature encoders, measures their current, blinks the yellow LED on
+// PA4, and exchanges data
 // with the ESP32-S3 through the shared
 // memory block described in src/Alfredo_NoU3_MotorMCU_link.h.
 //
@@ -21,13 +22,16 @@
 #include <stdint.h>
 #include "Alfredo_NoU3_MotorMCU_link.h"
 
-#define FW_VERSION 4u
+#define FW_VERSION 5u
 
 #define REG(addr) (*(volatile uint32_t *)(addr))
 
 #define RCC_CR        REG(0x40021000u)
 #define RCC_ICSCR     REG(0x40021004u)
 #define RCC_IOPENR    REG(0x40021034u)
+#define RCC_AHBRSTR   REG(0x40021028u)
+#define RCC_APBRSTR2  REG(0x40021030u)
+#define RCC_AHBENR    REG(0x40021038u)
 #define RCC_APBENR1   REG(0x4002103Cu)
 #define RCC_APBENR2   REG(0x40021040u)
 #define RCC_CSR       REG(0x40021060u)
@@ -44,6 +48,18 @@
 #define EXTI_EXTICR   ((volatile uint32_t *)0x40021860u)
 #define EXTI_IMR      REG(0x40021880u)
 #define NVIC_ISER     REG(0xE000E100u)
+#define SYSCFG_CFGR3  REG(0x4001001Cu)
+#define ADC_ISR       REG(0x40012400u)
+#define ADC_CR        REG(0x40012408u)
+#define ADC_CFGR1     REG(0x4001240Cu)
+#define ADC_CFGR2     REG(0x40012410u)
+#define ADC_SMPR      REG(0x40012414u)
+#define ADC_CHSELR    REG(0x40012428u)
+#define ADC_DR_ADDR   0x40012440u
+#define DMA1_CH1_CCR   REG(0x40020008u)
+#define DMA1_CH1_CNDTR REG(0x4002000Cu)
+#define DMA1_CH1_CPAR  REG(0x40020010u)
+#define DMA1_CH1_CMAR  REG(0x40020014u)
 #define TIM1_BASE     0x40012C00u
 #define TIM3_BASE     0x40000400u
 #define IWDG_KR       REG(0x40003000u)
@@ -73,7 +89,10 @@
 #define RCC_IOPENR_GPIOBEN   (1u << 1)
 #define RCC_IOPENR_GPIOFEN   (1u << 5)
 #define RCC_APBENR1_TIM3EN   (1u << 1)
+#define RCC_APBENR2_SYSCFGEN (1u << 0)
 #define RCC_APBENR2_TIM1EN   (1u << 11)
+#define RCC_APBENR2_ADCEN    (1u << 20)
+#define RCC_AHBENR_DMAEN      (1u << 0)
 #define RCC_CSR_LSION         (1u << 0)
 #define RCC_CSR_LSIRDY        (1u << 1)
 #define HSI_FS_24MHZ         (4u << 13)
@@ -324,6 +343,116 @@ static void encoders_init(void)
     NVIC_ISER = (1u << 5) | (1u << 6) | (1u << 7);
 }
 
+// ---- Current sensing
+//
+// Each H-bridge returns its motor current to ground through a 0.1 ohm shunt,
+// but only while it is driving - during the off part of a PWM cycle the
+// current circulates without passing through the shunt. So the shunt voltage
+// is a pulse train at the PWM frequency, and a single reading means nothing.
+//
+// The ADC therefore free-runs over the four shunt pins, with DMA filling a
+// ring buffer. One scan of four channels takes 256 CPU clocks and a PWM
+// cycle is 1000, so successive scans land on different points of the cycle
+// and the pattern repeats exactly every 125 scans (32 PWM cycles). Adding up
+// any 125 consecutive scans therefore averages each channel evenly over the
+// whole PWM cycle, with no synchronisation needed.
+//
+// Scan order is by ADC channel number: PA0 (motor 1), PA1 (motor 0),
+// PA7 (motor 3), PB0 (motor 2).
+
+#define ADC_CHANNELS 4u
+static volatile uint16_t adc_ring[NOU3_MCU_SHUNT_SAMPLES * ADC_CHANNELS];
+static const uint8_t adc_slot_motor[ADC_CHANNELS] = {1, 0, 3, 2};
+static uint32_t shunt_zero[NOU3_MCU_MOTORS];
+
+static void delay_ms(uint32_t ms)
+{
+    for (uint32_t start = millis_now; (millis_now - start) <= ms;) {
+    }
+}
+
+// Sum of the last NOU3_MCU_SHUNT_SAMPLES readings of every motor's shunt.
+static void shunt_sums(uint32_t sums[NOU3_MCU_MOTORS])
+{
+    for (uint32_t m = 0; m < NOU3_MCU_MOTORS; m++)
+        sums[m] = 0;
+    for (uint32_t i = 0; i < NOU3_MCU_SHUNT_SAMPLES * ADC_CHANNELS; i++)
+        sums[adc_slot_motor[i % ADC_CHANNELS]] += adc_ring[i];
+}
+
+#define ADC_ISR_OVR   (1u << 4)
+#define ADC_CR_ADEN   (1u << 0)
+#define ADC_CR_ADSTART (1u << 2)
+#define ADC_CR_ADSTP  (1u << 4)
+#define DMA_CCR_ADC   ((1u << 10) | (1u << 8) | (1u << 7) | (1u << 5))  // 16-bit, memory increment, circular
+
+// (Re)start the conversions with the DMA pointing at the start of the ring,
+// so that slot 0 is the first channel of a scan.
+static void current_sense_start(void)
+{
+    if (ADC_CR & ADC_CR_ADSTART) {
+        ADC_CR = ADC_CR_ADSTP | ADC_CR_ADEN;
+        for (uint32_t start = millis_now; (ADC_CR & ADC_CR_ADSTP) && (millis_now - start) < 5u;) {
+        }
+    }
+    DMA1_CH1_CCR = DMA_CCR_ADC;  // disabled, so the count can be reloaded
+    DMA1_CH1_CNDTR = NOU3_MCU_SHUNT_SAMPLES * ADC_CHANNELS;
+    DMA1_CH1_CCR = DMA_CCR_ADC | 1u;
+    ADC_ISR = 0x1Fu;  // clear every flag, including overrun
+    ADC_CR = ADC_CR_ADSTART | ADC_CR_ADEN;
+}
+
+static void current_sense_init(void)
+{
+    RCC_APBENR2 |= RCC_APBENR2_ADCEN | RCC_APBENR2_SYSCFGEN;
+    RCC_AHBENR |= RCC_AHBENR_DMAEN;
+    // The four pins are already in analog mode (the reset state).
+
+    // Start from the power-on state. Found on the bench: after a warm reset
+    // the ADC can still be converting with its old settings, and it then
+    // ignores the configuration below. (Same bit positions as the enables.)
+    RCC_APBRSTR2 |= RCC_APBENR2_ADCEN;
+    RCC_AHBRSTR |= RCC_AHBENR_DMAEN;
+    RCC_APBRSTR2 &= ~RCC_APBENR2_ADCEN;
+    RCC_AHBRSTR &= ~RCC_AHBENR_DMAEN;
+
+    // Route the ADC's DMA request to DMA channel 1. This is NOT reliably the
+    // power-on default; without it the DMA never sees a request.
+    SYSCFG_CFGR3 &= ~0x1Fu;
+
+    ADC_CFGR2 = 2u << 28;  // ADC clock = 24 MHz / 4
+    ADC_CR = 1u << 31;     // self-calibrate (ADC still disabled, DMA off)
+    for (uint32_t start = millis_now; (ADC_CR & (1u << 31)) && (millis_now - start) < 20u;) {
+    }
+    delay_ms(1);
+
+    ADC_SMPR = 0;          // 3.5 clock sample time -> 16 clocks per conversion
+    ADC_CHSELR = (1u << 0) | (1u << 1) | (1u << 7) | (1u << 8);
+    // Continuous conversion, circular DMA, and overwrite on overrun so a
+    // missed sample cannot stall the stream (see shunt_check()).
+    ADC_CFGR1 = (1u << 13) | (1u << 12) | (1u << 1) | (1u << 0);
+
+    DMA1_CH1_CPAR = ADC_DR_ADDR;
+    DMA1_CH1_CMAR = (uint32_t)adc_ring;
+
+    ADC_CR = ADC_CR_ADEN;
+    delay_ms(1);
+    current_sense_start();
+
+    // Motors are off right now: whatever the ADC reads is its zero.
+    delay_ms(5);
+    shunt_sums(shunt_zero);
+}
+
+// If the DMA ever misses a sample, every later sample lands one slot off and
+// the four channels would be attributed to the wrong motors. The ADC flags
+// that as an overrun; restart the stream to line it up again.
+static void shunt_check(void)
+{
+    if (ADC_ISR & ADC_ISR_OVR)
+        current_sense_start();
+}
+
 static void watchdog_init(void)
 {
     // The watchdog runs from the 32.768 kHz internal oscillator, which on
@@ -365,6 +494,7 @@ int main(void)
     led_init();
     motors_init();
     encoders_init();
+    current_sense_init();
     link_init();
     watchdog_init();
 
@@ -442,8 +572,13 @@ int main(void)
             s->flags = (hostAlive ? NOU3_MCU_FLAG_HOST_ALIVE : 0) |
                        (ledOn ? NOU3_MCU_FLAG_LED_ON : 0);
             s->echo = echo;
-            for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++)
+            uint32_t shunt[NOU3_MCU_MOTORS];
+            shunt_check();
+            shunt_sums(shunt);
+            for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++) {
                 s->position[i] = enc_position[i];
+                s->shunt[i] = shunt[i] > shunt_zero[i] ? shunt[i] - shunt_zero[i] : 0;
+            }
             s->seq = ++statusSeq[n];  // even: complete
 
             link.statusIndex = n;

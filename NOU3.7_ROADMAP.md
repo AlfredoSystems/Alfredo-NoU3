@@ -263,11 +263,55 @@ Still to do:
       Phase 5.
 - [ ] Confirm the count direction matches a NoU3.6 running the same sketch.
 
-### Phase 4 - current sensing
+### Phase 4 - current sensing - working on port 1 (2026-12-09)
 
-- Firmware: ADC sampling timed to the PWM cycle, filtered per-port current.
-- Library: `NoU_Motor::getCurrent()`; optional current limit and stall
-  detection run on the PY32.
+How it works: each H-bridge returns its motor current to ground through a
+0.1 ohm shunt, but only during the driven part of each PWM cycle, so the shunt
+voltage is a 24 kHz pulse train. The PY32's ADC free-runs over the four shunt
+pins with DMA into a ring buffer. One four-channel scan takes 256 CPU clocks
+against a PWM cycle of 1000, so the sample point walks through the cycle and
+repeats exactly every 125 scans. Adding up 125 scans averages each shunt
+evenly over the whole PWM cycle (1.3 ms) with no synchronisation.
+
+In place on this branch:
+
+- Firmware v5: the sampling above, a zero reading taken at boot while the
+  motors are off, and automatic realignment if the DMA ever misses a sample.
+- Link v4: one shunt reading per motor in the status block.
+- Library: `NoU_Motor::getCurrent()` returns amps through the motor while it
+  is being driven (shunt average divided by commanded output), which is the
+  figure that follows torque and shows a stall. `beginCurrentSense()` (or
+  `beginEncoder()`) raises the refresh to every 10 ms. Boards before the 3.7
+  return 0. `NoU3_MotorMCU::getShuntCurrent()` gives the undivided
+  battery-side average.
+
+Verified with the motor on port 1 at 7.8 V:
+
+- [x] 0 A with the output at 0, on all four ports of the MCU.
+- [x] Free-running at full output: about 0.025 A, same in both directions.
+- [x] Spin-up from rest peaks at about 0.43 A; a full-speed reversal peaks at
+      about 0.97 A and settles back to the free-running figure.
+- [x] Not moving at coast 0.30 (inside the dead zone): 0.136 A.
+- [x] Starts correctly after every kind of reset (8 core resets, a pin reset
+      and a re-flash in a row).
+- [x] No link errors or MCU restarts.
+
+Still to do:
+
+- [ ] Check the absolute reading against a bench meter, ideally with a
+      stalled motor. Nothing here has been compared with a reference.
+- [ ] Ports 2-8 (read 0 with nothing attached; never loaded).
+- [ ] Resolution is about 6 mA per ADC step at full output, so readings
+      below ~50 mA are coarse. Fine for stall detection, not for metering a
+      free-running N20.
+- [ ] Optional: current limit and stall detection run on the PY32 itself.
+- [ ] `getCurrent()` reads 0 while the output is 0, including while braking
+      to a stop. Braking current does not pass through the shunt.
+
+Lesson worth keeping: on this PY32 a warm (core) reset can leave the ADC still
+converting with its old settings, and it then ignores new configuration. The
+firmware pulses the ADC and DMA reset bits in RCC before setting them up. Also,
+route the ADC's DMA request explicitly in `SYSCFG_CFGR3`.
 
 ### Phase 5 - closed loop on the MCU (optional, after 2-4)
 

@@ -66,6 +66,18 @@ class NoU3_MotorMCU {
     int32_t getPosition(uint8_t index);
     void resetPosition(uint8_t index);
 
+    // Current for motor index 0-3, in amps, as fresh as the last status read.
+    //
+    // getShuntCurrent() is what the shunt resistor sees averaged over the
+    // whole PWM cycle: the current this motor is drawing from the battery.
+    //
+    // getMotorCurrent() is the current through the motor while it is being
+    // driven (the shunt current divided by the commanded output), which is
+    // what tracks torque and shows a stall. It is 0 when the output is 0,
+    // because nothing flows through the shunt then.
+    float getShuntCurrent(uint8_t index);
+    float getMotorCurrent(uint8_t index);
+
     // How often service() re-reads the status. Encoders want it fast;
     // without them a slow refresh saves ESP32 time.
     void setStatusInterval(uint32_t ms) { _statusIntervalMs = ms; }
@@ -90,7 +102,7 @@ class NoU3_MotorMCU {
 
     static const uint32_t COMMAND_REFRESH_MS = 50;
     static const uint32_t STATUS_INTERVAL_IDLE_MS = 50;
-    static const uint32_t STATUS_INTERVAL_ENCODER_MS = 10;
+    static const uint32_t STATUS_INTERVAL_ENCODER_MS = 10;  // also used for current sensing
 
   private:
     bool fail(const char *message);
@@ -110,7 +122,7 @@ class NoU3_MotorMCU {
     portMUX_TYPE _lock = portMUX_INITIALIZER_UNLOCKED;
     NoU3_McuCommand _command = {0, NOU3_MCU_LED_BLINK, 1000, {0, 0, 0, 0}, 0, 0};
     bool _commandChanged = false;
-    NoU3_McuStatus _status = {0, 0, 0, 0, 0, 0, {0, 0, 0, 0}};
+    NoU3_McuStatus _status = {0, 0, 0, 0, 0, 0, {0, 0, 0, 0}, {0, 0, 0, 0}};
     bool _haveStatus = false;
     // position reported = _positionBase + status.position - _positionZero.
     // Base absorbs the counts from before a PY32 restart; zero is where

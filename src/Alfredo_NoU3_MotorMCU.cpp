@@ -422,6 +422,34 @@ void NoU3_MotorMCU::resetPosition(uint8_t index)
     portEXIT_CRITICAL(&_lock);
 }
 
+float NoU3_MotorMCU::getShuntCurrent(uint8_t index)
+{
+    if (index >= NOU3_MCU_MOTORS)
+        return 0;
+    portENTER_CRITICAL(&_lock);
+    uint32_t shunt = _status.shunt[index];
+    portEXIT_CRITICAL(&_lock);
+    return shunt * NOU3_MCU_SHUNT_AMPS_PER_COUNT;
+}
+
+float NoU3_MotorMCU::getMotorCurrent(uint8_t index)
+{
+    if (index >= NOU3_MCU_MOTORS)
+        return 0;
+    portENTER_CRITICAL(&_lock);
+    uint32_t shunt = _status.shunt[index];
+    int32_t output = _command.motor[index];
+    portEXIT_CRITICAL(&_lock);
+
+    // The shunt only carries current for the driven fraction of each PWM
+    // cycle, so scale the average back up by that fraction. Below a few
+    // percent output there is too little to measure.
+    float fraction = fabsf((float)output) / NOU3_MCU_MOTOR_FULL;
+    if (fraction < 0.03f)
+        return 0;
+    return shunt * NOU3_MCU_SHUNT_AMPS_PER_COUNT / fraction;
+}
+
 bool NoU3_MotorMCU::getStatus(NoU3_McuStatus &status)
 {
     portENTER_CRITICAL(&_lock);

@@ -166,6 +166,14 @@ class NoU_Motor {
         int32_t getPosition();
         void resetPosition();
 
+        // NoU3.7 only (0 on older boards, which cannot measure it): current
+        // through this motor in amps while it is being driven. It rises
+        // with load and peaks when the motor is stalled; it reads 0 while
+        // the output is 0. Call beginCurrentSense() once first so readings
+        // are refreshed often (beginEncoder() has the same effect).
+        void beginCurrentSense();
+        float getCurrent();
+
     private:
         float applyCurve(float output) const;
         NoU3_MotorMCU &mcuForPort();

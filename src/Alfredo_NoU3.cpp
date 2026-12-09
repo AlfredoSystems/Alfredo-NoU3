@@ -485,6 +485,20 @@ void NoU_Motor::resetPosition()
     this->_encoder.resetPosition();
 }
 
+void NoU_Motor::beginCurrentSense()
+{
+    if (NoU3.getHardware() != NOU3_HARDWARE_MOTOR_MCU || this->motorPort < 1 || this->motorPort > 8)
+        return;
+    mcuForPort().setStatusInterval(NoU3_MotorMCU::STATUS_INTERVAL_ENCODER_MS);
+}
+
+float NoU_Motor::getCurrent()
+{
+    if (NoU3.getHardware() != NOU3_HARDWARE_MOTOR_MCU || this->motorPort < 1 || this->motorPort > 8)
+        return 0;
+    return mcuForPort().getMotorCurrent((this->motorPort - 1) % 4);
+}
+
 // NoU3.7: ports 1-4 are on motor MCU A, 5-8 on MCU B.
 NoU3_MotorMCU &NoU_Motor::mcuForPort()
 {
