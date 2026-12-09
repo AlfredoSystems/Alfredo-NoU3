@@ -153,8 +153,8 @@ the sketch.
 
 In place on this branch:
 
-- Firmware v2: 20 kHz hardware PWM on all eight motor inputs (TIM1 CH1-4 and
-  TIM3 CH1-4, 1200 duty steps). Coast (fast decay) and brake (slow decay)
+- Firmware v3: 24 kHz hardware PWM on all eight motor inputs (TIM1 CH1-4 and
+  TIM3 CH1-4, 1000 duty steps). Coast (fast decay) and brake (slow decay)
   drive, matching what the PCA9685 boards do.
 - Link v2: four signed motor values and a brake mask per MCU.
 - **Failsafe**: the firmware coasts all four motors when no command has
@@ -206,16 +206,22 @@ at any frequency - that is how fast-decay PWM behaves, and the PCA9685 boards
 have it too - but 20 kHz makes it weaker in the middle of the range than the
 1.5 kHz the older boards run at.
 
+Decided: **the motors must not whine.** PWM stays ultrasonic - 24 kHz, a margin
+above 20 kHz for young ears - and is not user-lowerable. The cost is the weaker
+coast-mode mid-range shown above (the 24 kHz numbers match the 20 kHz column:
+0.50 gives 434 edges, 0.75 gives 1270). If that needs fixing, fix it in how
+coast mode is driven, not by lowering the frequency.
+
 Open questions:
 
-- [ ] **PWM frequency.** 20 kHz is silent but gives less mid-range speed in
-      coast mode than a 3.6. Matching the 3.6 (about 1.5 kHz) makes existing
-      robot code feel the same; a setting could offer both.
 - [ ] **Direction.** A positive output makes the `+` terminal positive, and on
       port 1 the encoder then counts down (A = PF0, B = PF1). Compare the
       spin direction with a 3.6 running the same sketch, and decide the
       encoder sign in Phase 3.
 - [ ] Ports 2-8 have only been checked at zero output.
+- [ ] Listen to it: confirm by ear that nothing whines at any output, in coast
+      and brake mode. (Timer registers read back as 24 kHz on both timers;
+      nobody has listened yet.)
 - [ ] Scope one output: frequency, edges, link behaviour at stall current.
 
 Lesson worth keeping: on this PY32 the watchdog does not start its own

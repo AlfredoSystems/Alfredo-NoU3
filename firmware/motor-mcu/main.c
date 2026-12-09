@@ -20,7 +20,7 @@
 #include <stdint.h>
 #include "Alfredo_NoU3_MotorMCU_link.h"
 
-#define FW_VERSION 2u
+#define FW_VERSION 3u
 
 #define REG(addr) (*(volatile uint32_t *)(addr))
 
@@ -73,8 +73,11 @@
 #define CPU_HZ   24000000u
 #define LED_PIN  4u  // PA4, active high (D60 on MCU A, D61 on MCU B)
 
-// 24 MHz / 1200 = 20 kHz PWM, above hearing, with 1200 duty steps.
-#define PWM_PERIOD 1200u
+// 24 MHz / 1000 = 24 kHz PWM with 1000 duty steps. Deliberately well above
+// 20 kHz: the motors must not whine, and young ears hear higher than adults.
+// Both timers share one clock and one period, so they cannot beat against
+// each other either. Do not lower this.
+#define PWM_PERIOD 1000u
 
 // Motor input pins. "plus" is the H-bridge input that makes the terminal
 // marked + on the board positive. All eight are timer outputs:
