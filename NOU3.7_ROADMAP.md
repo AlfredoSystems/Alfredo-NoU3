@@ -81,6 +81,67 @@ PB8, PF4/BOOT0 (internal pull-down by default, so leaving it open is fine).
    are invisible. Current sensing is the only fault signal.
 6. E1/E5 are on PF0/PF1 (the crystal pins). Fine as long as the firmware stays
    on the internal oscillator.
+7. **A fast motor on port 2 or port 6 power-resets its motor MCU.** Open;
+   needs a scope or physical changes - software has been taken as far as it
+   goes (2026-12-10).
+   - What happens: the PY32 restarts with `RCC_CSR` = `PWRRSTF` only (not
+     watchdog, not NRST, not a soft reset; brown-out reset is off in the
+     option bytes, `FLASH_OPTR` 0xBEAA). The other PY32 and the ESP32, on the
+     same 3V3 net, carry on. The library recovers in about 30 ms and keeps
+     positions, but the motor is undriven for that moment.
+   - Where: only the second channel of each chip - port 2 on MCU A (TT
+     motor, 2-9 per minute at 7.0 V) and port 6 on MCU B (560 RPM N20, 3 to
+     11 per SECOND at 7.9 V). Ports 3, 4, 5, 7 and 8 have never done it.
+     That channel is PB3/PB6 to the driver, sense on PA0, encoder on
+     PA15/PB7.
+   - It follows speed and direction. N20 on port 6 at 7.9 V: output -1.0
+     59-146 resets per 20 s, +1.0 1-10, -0.75 7, stopped 0. It also happens
+     while the motor is only coasting at speed with the outputs off. At
+     4.8 V (slower motor) it was about one a minute.
+   - Ruled out, each by changing one thing over SWD with the motor running:
+     SWD itself (reconnecting does not reset a healthy chip, and the rate
+     does not follow how often the ESP32 talks to it); the encoder interrupt
+     and firmware (same with that interrupt masked); the encoder input
+     buffers and pull-ups (same with PA15/PB7 in analog mode or without
+     pulls); the sense pin (same with PA0 driven low); the PWM lines (same
+     with PB6 and PB3 held only by pull resistors).
+   - What is left is electrical and outside the firmware's reach: something
+     from the spinning motor reaching the chip through the encoder
+     connector (E2/E6 go straight to PA15/PB7 with no series resistor, in
+     the same cable as the motor wires) or through the board near that
+     channel. Leading guess, unproven: spikes below ground on PA15/PB7
+     upsetting the chip's power-on-reset circuit.
+   - 2026-12-10, motors swapped: the N20 with its encoder cable on port 2
+     reset MCU A 894 times in 20 s at -1.0 and 136 times at +1.0 (none at
+     -0.5), while MCU B never reset. A TT motor with NO encoder, on port 6's
+     screw terminals, ran 40 s each way at full output with no resets at
+     all. So the fault follows the fast encodered motor to the second
+     channel of either chip, and driving that channel without an encoder
+     cable is clean. Not yet separated: encoder cable versus the N20 simply
+     being the noisier, faster motor (the encodered TT on port 2 did reset,
+     but only a few times a minute).
+   - **Confirmed 2026-12-10: it comes in on the encoder signal lines.** Same
+     N20, same port 2, same cable, with only the two encoder signal wires
+     disconnected: 0 resets in 120 s at full output (30 s each way, twice),
+     against 894 in 20 s with them connected. The motor was running (0.37-
+     0.47 A start-up peaks, as before). So E2A/E2B into PA15/PB7 are the
+     path; 3V3, ground and the motor wires in the same cable are not.
+   - **It is the encoder A pin, PA15.** With only the A wire reconnected
+     (B still off) the resets were back at full strength: 522 and 991 per
+     30 s at -1.0, 266 and 200 at +1.0. PA15 is the only encoder input on a
+     "COM_L" pad (the datasheet's LED-common type, 80 mA sink where the
+     other seven encoder pins are ordinary 20 mA "COM" pads), and it sits
+     next to PA14/SWCLK. B alone (PB7): 0 resets in 120 s, so PB7 is cleared.
+   - Still unknown: what the N20's encoder puts on the line (scope PA15 at
+     full speed), and whether the pad type is really the reason.
+   - Board options: move E2A/E6A off PA15 onto an ordinary pad (PA3 and PA6
+     are unused; PB4/PB5 are unused but COM_L too), and/or add a series
+     resistor (about 1k) and a small capacitor to ground on every encoder
+     input, like the sense lines have. Bodge the RC onto E2A of this
+     prototype first to prove it. There is no software fix: changing the
+     pin's mode, pulls or interrupt made no difference.
+8. PF4/BOOT0 is unconnected on both PY32s. Fine: the datasheet says it
+   defaults to a digital input with its pull-down enabled.
 
 ## Design decisions
 
@@ -216,7 +277,16 @@ Open questions:
 
 - [ ] **Direction.** A positive output makes the `+` terminal positive. Compare
       the spin direction with a 3.6 running the same sketch.
-- [ ] Ports 2-8 have only been checked at zero output.
+- [x] Port 2 (2026-12-09): drives both ways, brake and coast, about 2.9k
+      counts/s at full output on a 7.0 V battery.
+- [x] Port 3 (2026-12-09): same as port 2, about 2.9k counts/s at 6.95 V.
+- [x] Port 4 (2026-12-09): TT motor, about 2.8k counts/s at 6.7 V.
+- [x] Port 5 (2026-12-09), first motor on MCU B: 560 RPM N20, about 8.2k
+      counts/s at 6.7 V, brake and coast both fine.
+- [x] Ports 6 and 7 (2026-12-10): drive both ways (N20 on 6, TT on 7), at
+      4.8 V.
+- [x] Port 8 (2026-12-10): TT motor, about 3.3k counts/s at 7.8 V, brake and
+      coast.
 - [ ] Listen to it: confirm by ear that nothing whines at any output, in coast
       and brake mode. (Timer registers read back as 24 kHz on both timers;
       nobody has listened yet.)
@@ -255,8 +325,18 @@ Verified with the encodered motor on port 1 at 7.9 V:
 
 Still to do:
 
-- [ ] Ports 2-8: only port 1 has had an encoder plugged in. The other seven
-      use different pins and two more interrupt vectors.
+- [x] Port 2 (2026-12-09): counts, positive output counts up; ports 1, 3
+      and 4 stayed at 0 meanwhile (no crosstalk).
+- [x] Port 3 (2026-12-09): counts, positive output counts up, no crosstalk.
+- [x] Port 4 (2026-12-09): counts, positive output counts up, no crosstalk.
+- [x] Port 5 (2026-12-09): counts at 8.2k counts/s with no link errors. On
+      this N20 positive output counts DOWN (the TT motor counts up) - that is
+      the motor's own wiring, but see the closed-loop note below.
+- [x] Ports 6 and 7 (2026-12-10): count, no crosstalk.
+- [x] Port 8 (2026-12-10): counts, positive output counts up, no crosstalk.
+- [ ] The encoder connectors have no silkscreen labels. On 2026-12-10 a motor
+      meant for port 8 was on port 7 (J1, beside the M7 terminals; port 8 is
+      J20). Label them on the next board revision, and show them in the docs.
 - [ ] Find the edge-rate ceiling. This motor peaks at 3.2k counts/s; a fast
       N20 can produce several times that, on four ports at once.
 - [x] Velocity: `getVelocity()`, added in Phase 5.
@@ -299,7 +379,16 @@ Still to do:
 
 - [ ] Check the absolute reading against a bench meter, ideally with a
       stalled motor. Nothing here has been compared with a reference.
-- [ ] Ports 2-8 (read 0 with nothing attached; never loaded).
+- [x] Port 2 (2026-12-09): about 0.05 A free-running, 0.65-0.75 A start-up peak.
+- [x] Port 3 (2026-12-09): about 0.04 A free-running, 0.6-0.8 A start-up peak.
+- [x] Port 4 (2026-12-09): about 0.04 A free-running, 0.6-0.75 A start-up peak.
+- [ ] Port 5 (2026-12-09): start-up peaks read (0.25-0.45 A) but the N20's
+      free-running current reads exactly 0 (raw shunt sum 0 at full output).
+      Either its few mV on the shunt are below this ADC channel's offset, or
+      something is wrong at low levels on MCU B - compare against a meter.
+- [x] Ports 7 and 8 (2026-12-10), TT: about 0.03-0.05 A free-running, 0.7-0.8 A
+      start-up peak on port 8. Port 6 with the N20 reads 0 free-running, like
+      port 5.
 - [ ] Resolution is about 6 mA per ADC step at full output, so readings
       below ~50 mA are coarse. Fine for stall detection, not for metering a
       free-running N20.
@@ -358,9 +447,46 @@ Still to do:
       mechanism (an arm, a drivetrain); expect different gains.
 - [ ] The position loop has no speed or acceleration limit: a far-away target
       means full output until it gets close.
-- [ ] `getVelocity()` and the closed-loop calls ignore `setInverted()`, like
-      `getPosition()` always has. Decide whether inversion should apply.
-- [ ] Ports 2-8.
+- [x] Directions (2026-12-10, firmware v8, link v7). `setInverted()` is now
+      applied by the firmware, so it turns the closed-loop modes around the
+      same way as `set()`. New `setEncoderInverted()` turns the count around
+      (per count in the firmware, so the position never jumps; on older
+      boards the reading is negated). The one rule: a positive `set()` must
+      make `getPosition()` count up. `getPosition()` itself still ignores
+      `setInverted()`, as on the NoU3.6.
+- [x] Runaway guard (2026-12-10, firmware v8): in a closed-loop mode, at
+      least 75 % output while the motor moves the other way faster than 100
+      counts/s, without slowing by a quarter, for 250 ms -> the motor is
+      braked and held, and `getControlFault()` reads true until `set()` or a
+      direction change. Bench: trips in 267-286 ms on the N20 with its
+      reversed encoder (about 1450 counts of travel) and on the TT with only
+      the motor inverted (515 counts); stays tripped when given new targets;
+      clears on `set(0)`; did not trip during full-speed reversals or
+      position moves reversed in mid-flight on either motor.
+- [ ] The guard has only seen unloaded motors. A heavy flywheel being
+      reversed, or an arm being back-driven, could trip it; try on real
+      mechanisms before release.
+- [x] Port 2 (2026-12-09): velocity holds 500/1500/2500 counts/s within
+      about 25; position moves end within 4 counts, 80-95 counts overshoot.
+- [x] Port 3 (2026-12-09): same figures as port 2.
+- [x] Port 4 (2026-12-09): same figures as ports 2 and 3.
+- [x] Port 5 (2026-12-09), N20: works once the gains are negated to match
+      its reversed encoder - velocity within about 20 counts/s at
+      1400/4100/7000, position within 9 counts with 160 counts overshoot
+      (kP -0.0027, kI -0.017, kD -0.00013; velocity kP -0.0002, kI -0.002).
+- [x] A motor whose encoder counts opposite to its output used to run away
+      at full speed in both closed-loop modes (seen on port 5). Fixed by the
+      direction setting and guard above.
+- [x] Port 6 (2026-12-10), N20 with `setEncoderInverted(true)`: velocity
+      within about 20 counts/s, position within 17 counts, on USB power only
+      (4.8 V).
+- [x] Port 7 (2026-12-10), TT: velocity within about 20 counts/s at low
+      speed (about 70 high at 80 % of full speed on 4.8 V), position within
+      19 counts.
+- [x] Port 8 (2026-12-10), TT at 7.8 V: velocity within about 20 counts/s,
+      position within 2 counts, 86-99 counts overshoot.
+- [ ] Ports 6-7 again at a proper battery voltage (port 6 is blocked by the
+      resets in hardware finding 7).
 - [ ] Drivetrain-level use (e.g. velocity-controlled `NoU_Drivetrain`).
 
 ### Phase 6 - the rest of the board - done except photos (2026-12-09)
