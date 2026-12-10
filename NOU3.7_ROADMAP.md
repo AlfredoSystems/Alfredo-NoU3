@@ -140,6 +140,12 @@ PB8, PF4/BOOT0 (internal pull-down by default, so leaving it open is fine).
      input, like the sense lines have. Bodge the RC onto E2A of this
      prototype first to prove it. There is no software fix: changing the
      pin's mode, pulls or interrupt made no difference.
+   - **Board fixed (2026-12-10):** the next revision routes E2A/E6A to PB8
+     (pin 32) and leaves PA15 unconnected (NoU3-Hardware `7e6e5df`).
+   - **To do when the new boards arrive:** switch encoder A of ports 2 and 6
+     in the firmware from PA15 to PB8 (EXTI line 8) and update the pin map
+     above. Not done yet on purpose: this prototype still has E2A/E6A on
+     PA15, so the change would stop those two encoders working on it.
 8. PF4/BOOT0 is unconnected on both PY32s. Fine: the datasheet says it
    defaults to a digital input with its pull-down enabled.
 
