@@ -497,6 +497,41 @@ float NoU3_MotorMCU::getVelocity(uint8_t index)
     return (float)velocity;
 }
 
+// Changes one NOU3_MCU_INVERT_* bit.
+void NoU3_MotorMCU::setInvertBit(uint32_t bit, bool on)
+{
+    portENTER_CRITICAL(&_lock);
+    uint32_t invert = on ? (_config.invert | bit) : (_config.invert & ~bit);
+    if (invert != _config.invert)
+    {
+        _config.invert = invert;
+        _configChanged = true;
+    }
+    portEXIT_CRITICAL(&_lock);
+}
+
+void NoU3_MotorMCU::setMotorInverted(uint8_t index, bool inverted)
+{
+    if (index < NOU3_MCU_MOTORS)
+        setInvertBit(NOU3_MCU_INVERT_MOTOR(index), inverted);
+}
+
+void NoU3_MotorMCU::setEncoderInverted(uint8_t index, bool inverted)
+{
+    if (index < NOU3_MCU_MOTORS)
+        setInvertBit(NOU3_MCU_INVERT_ENCODER(index), inverted);
+}
+
+bool NoU3_MotorMCU::controlFault(uint8_t index)
+{
+    if (index >= NOU3_MCU_MOTORS)
+        return false;
+    portENTER_CRITICAL(&_lock);
+    uint32_t flags = _status.flags;
+    portEXIT_CRITICAL(&_lock);
+    return (flags & NOU3_MCU_FLAG_FAULT(index)) != 0;
+}
+
 void NoU3_MotorMCU::setMotor(uint8_t index, float output, bool brake)
 {
     if (index >= NOU3_MCU_MOTORS)

@@ -22,7 +22,7 @@
 #include <stdint.h>
 #include "Alfredo_NoU3_MotorMCU_link.h"
 
-#define FW_VERSION 7u
+#define FW_VERSION 8u
 
 #define REG(addr) (*(volatile uint32_t *)(addr))
 
@@ -203,6 +203,11 @@ static void motors_init(void)
 
 // What each motor is being driven with right now, for the status block.
 static int16_t motor_output[NOU3_MCU_MOTORS];
+static uint8_t motor_brake[NOU3_MCU_MOTORS];
+
+// Direction settings from the ESP32, NOU3_MCU_INVERT_*. Read by the encoder
+// interrupts, written only as one whole word.
+static volatile uint32_t invert_mask;
 
 // value: -NOU3_MCU_MOTOR_FULL..+NOU3_MCU_MOTOR_FULL
 static void motor_write(uint32_t index, int32_t value, int brake)
@@ -211,6 +216,9 @@ static void motor_write(uint32_t index, int32_t value, int brake)
     if (magnitude > NOU3_MCU_MOTOR_FULL)
         magnitude = NOU3_MCU_MOTOR_FULL;
     motor_output[index] = (int16_t)(value < 0 ? -(int32_t)magnitude : (int32_t)magnitude);
+    motor_brake[index] = (uint8_t)(brake != 0);
+    if (invert_mask & NOU3_MCU_INVERT_MOTOR(index))
+        value = -value;
     // Scale to timer counts; +1 so full scale really reaches PWM_PERIOD.
     uint32_t duty = ((magnitude + 1u) * PWM_PERIOD) >> 15;
 
@@ -282,8 +290,13 @@ static void enc_update(uint32_t index)
     };
     uint32_t state = enc_read(index);
     // Subtracted so that a positive motor output counts up with the motors
-    // and cables Alfredo sells (measured on the NoU3.7 prototype).
-    enc_position[index] -= step[(enc_state[index] << 2) | state];
+    // and cables Alfredo sells (measured on the NoU3.7 prototype). Inverting
+    // here, per count, means changing the setting never jumps the position.
+    int32_t moved = step[(enc_state[index] << 2) | state];
+    if (invert_mask & NOU3_MCU_INVERT_ENCODER(index))
+        enc_position[index] += moved;
+    else
+        enc_position[index] -= moved;
     enc_state[index] = (uint8_t)state;
 }
 
@@ -472,6 +485,11 @@ static int64_t control_integral[NOU3_MCU_MOTORS];  // output units, Q16
 static int32_t velocity_last_position[NOU3_MCU_MOTORS];
 static int32_t velocity_q8[NOU3_MCU_MOTORS];       // counts/second * 256
 
+// Runaway guard, see NOU3_MCU_GUARD_OUTPUT in the link header.
+static uint32_t control_fault;                       // bit n: motor n tripped
+static uint16_t guard_ms[NOU3_MCU_MOTORS];           // how long it has looked wrong
+static int32_t guard_start_speed[NOU3_MCU_MOTORS];   // speed when that began
+
 // Speed estimate: counts moved in the last millisecond, scaled to
 // counts/second and run through a low-pass filter (time constant 32 ms).
 // One count per millisecond is 1000 counts/second, so the raw figure is far
@@ -492,6 +510,32 @@ static void control_set(uint32_t index, uint32_t mode, int32_t target)
         control_integral[index] = 0;  // do not carry wind-up into a new mode
     control_mode[index] = (uint8_t)mode;
     control_target[index] = target;
+    if (mode == NOU3_MCU_MODE_OUTPUT) {
+        // A direct output is how the sketch acknowledges a guard fault.
+        control_fault &= ~(1u << index);
+        guard_ms[index] = 0;
+    }
+}
+
+// Returns 1 if motor `index` has been pushing hard one way while moving the
+// other, and not slowing, for NOU3_MCU_GUARD_MS: the feedback has the wrong
+// sign. An ordinary reversal looks the same at first, but there the motor is
+// slowing down, so the check starts over instead of tripping.
+static int guard_check(uint32_t index, int32_t output, int32_t speed)
+{
+    int32_t magnitude = speed < 0 ? -speed : speed;
+    int wrong = (output >= NOU3_MCU_GUARD_OUTPUT && speed < -NOU3_MCU_GUARD_SPEED) ||
+                (output <= -NOU3_MCU_GUARD_OUTPUT && speed > NOU3_MCU_GUARD_SPEED);
+    if (!wrong) {
+        guard_ms[index] = 0;
+        return 0;
+    }
+    if (guard_ms[index] == 0)
+        guard_start_speed[index] = magnitude;
+    if (++guard_ms[index] < NOU3_MCU_GUARD_MS)
+        return 0;
+    guard_ms[index] = 0;
+    return magnitude * 4 >= guard_start_speed[index] * 3;
 }
 
 static void control_stop_all(void)
@@ -520,6 +564,11 @@ static void control_update(void)
             continue;
         }
 
+        if (control_fault & (1u << i)) {
+            motor_write(i, 0, 1);  // tripped: hold it braked
+            continue;
+        }
+
         // Anti-wind-up: while the other terms already ask for full output
         // (the middle of a long move), the integral can add nothing, so it
         // is frozen instead of piling up and causing overshoot later. It
@@ -536,6 +585,13 @@ static void control_update(void)
             output = OUTPUT_FULL_Q16;
         if (output < -OUTPUT_FULL_Q16)
             output = -OUTPUT_FULL_Q16;
+
+        if (guard_check(i, (int32_t)(output >> 16), speed)) {
+            control_fault |= 1u << i;
+            control_integral[i] = 0;
+            motor_write(i, 0, 1);
+            continue;
+        }
 
         // Always slow decay: it responds in proportion to the output, where
         // fast decay has a wide dead zone that a controller would fight.
@@ -649,7 +705,7 @@ int main(void)
             motors_coast();
         }
 
-        // ---- gains: same stable-copy rule as the command block
+        // ---- gains and directions: same stable-copy rule as the command block
         uint32_t configSeq = link.config.seq;
         if ((configSeq & 1u) == 0 && configSeq != lastConfigSeq) {
             NoU3_McuGains incoming[NOU3_MCU_MOTORS];
@@ -657,9 +713,22 @@ int main(void)
             uint32_t *dst = (uint32_t *)incoming;
             for (uint32_t i = 0; i < NOU3_MCU_WORDS(NoU3_McuGains) * NOU3_MCU_MOTORS; i++)
                 dst[i] = src[i];
+            uint32_t invert = link.config.invert;
             if (link.config.seq == configSeq) {
                 for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++)
                     gains[i] = incoming[i];
+                if (invert != invert_mask) {
+                    invert_mask = invert;
+                    // A new direction is a fresh start for the guard, and
+                    // direct outputs have to be re-applied the new way round.
+                    control_fault = 0;
+                    for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++) {
+                        guard_ms[i] = 0;
+                        control_integral[i] = 0;
+                        if (control_mode[i] == NOU3_MCU_MODE_OUTPUT)
+                            motor_write(i, motor_output[i], motor_brake[i]);
+                    }
+                }
                 lastConfigSeq = configSeq;
             }
         }
@@ -696,7 +765,8 @@ int main(void)
             s->loopCount = loopCount;
             s->commandCount = commandCount;
             s->flags = (hostAlive ? NOU3_MCU_FLAG_HOST_ALIVE : 0) |
-                       (ledOn ? NOU3_MCU_FLAG_LED_ON : 0);
+                       (ledOn ? NOU3_MCU_FLAG_LED_ON : 0) |
+                       (control_fault * NOU3_MCU_FLAG_FAULT(0));
             s->echo = echo;
             for (uint32_t i = 0; i < NOU3_MCU_MOTORS; i++) {
                 s->position[i] = enc_position[i];

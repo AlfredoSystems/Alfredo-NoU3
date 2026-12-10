@@ -10,6 +10,12 @@
  *     p2000     go to position 2000 counts and hold it
  *     z         call the current position zero
  *     s         stop (back to plain output, 0)
+ *     f / r     plain output forwards / in reverse at half power
+ *
+ * CHECK THE DIRECTION FIRST. Type f: the position must count UP. If it
+ * counts down, change setEncoderInverted(false) below to true. With the
+ * wrong direction the motor would run away; the NoU3.7 notices, brakes it and
+ * this sketch prints FAULT. Type s to clear the fault.
  *
  * THE GAINS BELOW ARE A STARTING POINT. They were tuned on one small geared
  * motor with nothing attached to it. Every motor and mechanism is different:
@@ -35,6 +41,7 @@ void setup() {
     }
 
     motor.beginEncoder();
+    motor.setEncoderInverted(false);  // true if "f" makes the position count down
 
     //                     kP       kI      kF
     motor.setVelocityPID(0.0006, 0.006, 0.00034);
@@ -52,9 +59,12 @@ void loop() {
         else if (command == 'p') motor.setPosition((int32_t)value);
         else if (command == 'z') motor.resetPosition();
         else if (command == 's') motor.set(0);
+        else if (command == 'f') motor.set(0.5);
+        else if (command == 'r') motor.set(-0.5);
     }
 
-    Serial.printf("position %ld   speed %.0f counts/s   current %.2f A\n",
-                  (long)motor.getPosition(), motor.getVelocity(), motor.getCurrent());
+    Serial.printf("position %ld   speed %.0f counts/s   current %.2f A%s\n",
+                  (long)motor.getPosition(), motor.getVelocity(), motor.getCurrent(),
+                  motor.getControlFault() ? "   FAULT: stopped, encoder counts the wrong way (see the top of this sketch)" : "");
     delay(100);
 }

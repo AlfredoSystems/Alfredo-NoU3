@@ -69,6 +69,27 @@ class NoU3_MotorMCU {
     // Measured speed in counts/second, smoothed over about 30 ms.
     float getVelocity(uint8_t index);
 
+    // Directions, index 0-3. Both can be set at any time, before begin() too.
+    //
+    // setMotorInverted() swaps which way a positive output (or a positive
+    // velocity, or an increasing position) turns the motor. It does not
+    // touch the encoder.
+    //
+    // setEncoderInverted() swaps which way the encoder counts. The position
+    // does not jump; it just counts the other way from then on. The closed-
+    // loop modes need a positive output to count UP, so set this (or clear
+    // it) if setMotor(index, 0.5) makes getPosition() go down.
+    void setMotorInverted(uint8_t index, bool inverted);
+    void setEncoderInverted(uint8_t index, bool inverted);
+
+    // True when the firmware stopped this motor because closed-loop control
+    // was running away: it kept pushing one way while the encoder showed the
+    // motor going the other. That means the encoder counts down for a
+    // positive output - fix it with setEncoderInverted(). The motor stays
+    // braked until setMotor() or stopMotors() is called for it, or one of
+    // its directions is changed.
+    bool controlFault(uint8_t index);
+
     void setLed(uint32_t ledMode, uint32_t blinkPeriodMs = 1000);
     // A word the firmware hands straight back in status.echo.
     void setEcho(uint32_t value);
@@ -127,6 +148,7 @@ class NoU3_MotorMCU {
     bool writeCommand(NoU3_McuCommand &command);
     bool writeConfig(NoU3_McuConfig &config);
     void setMode(uint8_t index, uint32_t mode);
+    void setInvertBit(uint32_t bit, bool on);
     void refreshPositionTarget(uint8_t index);
     bool readStatus(NoU3_McuStatus &status);
 

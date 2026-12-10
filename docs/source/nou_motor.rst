@@ -149,11 +149,30 @@ NoU_Motor
 
 		:return: The current in amps. 0 on earlier boards.
 
+	.. cpp:function:: void setEncoderInverted(bool isInverted)
+
+		Makes the encoder count the other way. Use it when a positive :cpp:func:`set` makes :cpp:func:`getPosition` go down, which depends on how the motor and its encoder happen to be wired.
+
+		On the NoU3.7 the position does not jump when this changes; it counts the other way from then on. On earlier boards the sign of the position flips, so call it once in ``setup()`` before using the position.
+
+		:param bool isInverted: If ``true``, the encoder counts in the opposite direction.
+
+		**Example usage:**
+
+		::
+
+			myMotor.beginEncoder();
+			myMotor.setEncoderInverted(true);
+
 	**Closed-loop control (NoU3.7 only)**
 
 	The NoU3.7's motor MCUs can hold a motor at a speed or drive it to a position by themselves, 1000 times a second, so the control does not depend on how fast ``loop()`` runs. The motor needs an encoder (:cpp:func:`beginEncoder`), and gains must be set first: they start at 0, which does nothing.
 
-	Speeds are in encoder counts per second and positions in encoder counts, the same as :cpp:func:`getPosition`. These functions work in the motor's own direction and ignore :cpp:func:`setInverted`. They always drive in brake mode. Calling :cpp:func:`set` returns the motor to plain output.
+	Speeds are in encoder counts per second and positions in encoder counts, the same as :cpp:func:`getPosition`. They always drive in brake mode. Calling :cpp:func:`set` returns the motor to plain output.
+
+	.. important:: Closed-loop control only works when a positive :cpp:func:`set` makes :cpp:func:`getPosition` count **up**. Check that first. If it counts down, call :cpp:func:`setEncoderInverted`. :cpp:func:`setInverted` turns the closed-loop functions around the same way it turns :cpp:func:`set` around, but it does not change the encoder, so an inverted motor usually needs its encoder inverted too.
+
+	If the directions do not match, the control would push the wrong way harder and harder. The motor MCU watches for that: after about a quarter of a second it brakes the motor and :cpp:func:`getControlFault` becomes ``true``.
 
 	Gains depend on the motor and on what it is attached to. See the **NoU3_7_ClosedLoop** example for starting values and how to tune them.
 
@@ -205,5 +224,15 @@ NoU_Motor
 			myMotor.setPositionPID(0.008, 0.05, 0.0004);
 			myMotor.resetPosition();
 			myMotor.setPosition(2000);
+
+	.. cpp:function:: bool getControlFault()
+
+		Tells you the motor MCU stopped this motor because closed-loop control was running away: it was pushing hard one way while the encoder showed the motor going the other way, and not slowing down. The cause is an encoder that counts down for a positive output; fix it with :cpp:func:`setEncoderInverted`.
+
+		While the fault is set the motor is held braked and :cpp:func:`setVelocity` / :cpp:func:`setPosition` do nothing. It clears when you call :cpp:func:`set` for the motor, or change :cpp:func:`setInverted` or :cpp:func:`setEncoderInverted`.
+
+		A mechanism that is overpowered and driven backwards against full output for a quarter of a second trips it as well.
+
+		:return: ``true`` if the motor was stopped. Always ``false`` on earlier boards.
 
 .. _DecayModes: https://www.allaboutcircuits.com/technical-articles/difference-slow-decay-mode-fast-decay-mode-h-bridge-dc-motor-applications/

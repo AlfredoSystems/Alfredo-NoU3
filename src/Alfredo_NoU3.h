@@ -165,6 +165,12 @@ class NoU_Motor {
         void beginEncoder(int8_t pinA = -1, int8_t pinB = -1);
         int32_t getPosition();
         void resetPosition();
+        // Makes the encoder count the other way. Use it when a positive
+        // set() makes getPosition() go down: the closed-loop functions
+        // below need it to go up. On the NoU3.7 the position does not jump
+        // when this changes; on older boards its sign flips, so call it
+        // before using the position.
+        void setEncoderInverted(bool isInverted);
 
         // NoU3.7 only (0 on older boards, which cannot measure it): current
         // through this motor in amps while it is being driven. It rises
@@ -179,9 +185,15 @@ class NoU_Motor {
         // needs an encoder: call beginEncoder() first, then set gains (they
         // start at 0, which does nothing). Speeds are encoder counts/second
         // and positions are encoder counts, the same as getPosition().
-        // These work in the motor's own direction and ignore setInverted().
         // Calling set() goes back to plain output. On older boards these do
         // nothing and getVelocity() returns 0.
+        //
+        // Directions: setInverted() turns the closed-loop modes around the
+        // same way it turns set() around. The loops only work if a positive
+        // set() makes getPosition() count up; if it counts down, call
+        // setEncoderInverted(true). Get that wrong and the motor would run
+        // away at full speed, so the motor MCU watches for it, brakes the
+        // motor and raises getControlFault().
         //
         //   velocity: output = kF * target + kP * error + kI * (error over time)
         //   position: output = kP * error + kI * (error over time) - kD * speed
@@ -190,6 +202,10 @@ class NoU_Motor {
         void setVelocity(float countsPerSecond);
         void setPosition(int32_t counts);
         float getVelocity();
+        // True after the motor MCU stopped a closed-loop runaway on this
+        // motor (see above). Fix the encoder direction; the fault clears
+        // when you do, or on the next set().
+        bool getControlFault();
 
     private:
         float applyCurve(float output) const;
@@ -207,6 +223,7 @@ class NoU_Motor {
         // NoU3.7: this port's encoder is read by its motor MCU, not by
         // the ESP32-side Encoder above.
         bool mcuEncoder = false;
+        bool encoderInverted = false;
 };
 
 class NoU_Servo {

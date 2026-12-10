@@ -472,7 +472,26 @@ int32_t NoU_Motor::getPosition()
 {
     if (mcuEncoder)
         return mcuForPort().getPosition((this->motorPort - 1) % 4);
-    return this->_encoder.getPosition();
+    // Encoders on ESP32 pins: the count itself cannot be turned around, so
+    // the reading is.
+    int32_t position = this->_encoder.getPosition();
+    return encoderInverted ? -position : position;
+}
+
+void NoU_Motor::setEncoderInverted(bool isInverted)
+{
+    this->encoderInverted = isInverted;
+    // Only a note for the motor MCU until there is one to send it to, so
+    // this is safe on every board and before NoU3.begin().
+    if (this->motorPort >= 1 && this->motorPort <= 8)
+        mcuForPort().setEncoderInverted((this->motorPort - 1) % 4, isInverted);
+}
+
+bool NoU_Motor::getControlFault()
+{
+    if (!onMotorMCU())
+        return false;
+    return mcuForPort().controlFault((this->motorPort - 1) % 4);
 }
 
 void NoU_Motor::resetPosition()
@@ -550,16 +569,18 @@ void NoU_Motor::set(float output)
     // uint8_t portMap[8][2] = {{5, 4}, {7, 6}, {9, 8}, {11, 10}, {14, 15}, {12, 13}, {2, 3}, {0, 1}};
 
     float motorPower = applyCurve(output);
-    if (inverted)
-        motorPower = motorPower * -1;
 
     // NoU3.7: the MCU firmware turns the signed power into PWM, coasting
-    // or braking as asked.
+    // or braking as asked. It also applies setInverted() itself, so that the
+    // closed-loop modes turn the same way round as set().
     if (NoU3.getHardware() == NOU3_HARDWARE_MOTOR_MCU)
     {
         mcuForPort().setMotor((this->motorPort - 1) % 4, motorPower, brakeMode);
         return;
     }
+
+    if (inverted)
+        motorPower = motorPower * -1;
 
     float pinZeroDuty = 0;
     float pinOneDuty = 0;
@@ -643,6 +664,9 @@ void NoU_Motor::setExponent(float exponent)
 void NoU_Motor::setInverted(bool isInverted)
 {
     this->inverted = isInverted;
+    // See setEncoderInverted(): harmless when there is no motor MCU.
+    if (this->motorPort >= 1 && this->motorPort <= 8)
+        mcuForPort().setMotorInverted((this->motorPort - 1) % 4, isInverted);
 }
 
 void NoU_Motor::setBrakeMode(bool isBrakeMode)

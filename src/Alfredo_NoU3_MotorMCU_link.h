@@ -31,7 +31,7 @@
 
 #define NOU3_MCU_LINK_ADDR      0x20000000u  // start of PY32 RAM
 #define NOU3_MCU_LINK_MAGIC     0x4C37554Eu  // bytes "NU7L" in memory
-#define NOU3_MCU_LINK_VERSION   6u
+#define NOU3_MCU_LINK_VERSION   7u
 
 // Firmware identity, stored in flash right after the 48-entry vector table.
 #define NOU3_MCU_FW_HEADER_ADDR 0x080000C0u
@@ -81,7 +81,7 @@ typedef struct {
     uint32_t blinkPeriodMs;  // full on+off period in NOU3_MCU_LED_BLINK mode
     int32_t motor[NOU3_MCU_MOTORS];  // output or target, see NOU3_MCU_MODE_*.
                              // A positive output makes the terminal marked +
-                             // positive.
+                             // positive (negative with NOU3_MCU_INVERT_MOTOR).
     uint32_t brakeMask;      // bit n set: motor n brakes (slow decay) during
                              // the off part of the PWM cycle instead of coasting.
                              // Only used in NOU3_MCU_MODE_OUTPUT; the closed-
@@ -110,16 +110,35 @@ typedef struct {
     int32_t positionD;
 } NoU3_McuGains;
 
-// ESP32 -> PY32, written only when a gain changes. Same seq rule as the
+// Bits in NoU3_McuConfig.invert, for motor n (0-3)
+#define NOU3_MCU_INVERT_MOTOR(n)   (1u << (n))         // swap the motor's + and -
+#define NOU3_MCU_INVERT_ENCODER(n) (1u << ((n) + 4u))  // count the other way
+
+// Runaway guard. The closed-loop modes only work when a positive output makes
+// the encoder count up. If it counts down instead (encoder wired the other
+// way round, or only one of motor/encoder inverted) the loop pushes the wrong
+// way harder and harder. The firmware spots that - at least
+// NOU3_MCU_GUARD_OUTPUT applied while the motor moves the opposite way faster
+// than NOU3_MCU_GUARD_SPEED, without slowing down, for NOU3_MCU_GUARD_MS -
+// then brakes the motor and sets its fault flag. The fault lasts until the
+// motor is given a direct output (NOU3_MCU_MODE_OUTPUT) or its direction
+// settings change.
+#define NOU3_MCU_GUARD_OUTPUT (NOU3_MCU_MOTOR_FULL / 4 * 3)
+#define NOU3_MCU_GUARD_SPEED  100   // counts/second
+#define NOU3_MCU_GUARD_MS     250u
+
+// ESP32 -> PY32, written only when a setting changes. Same seq rule as the
 // command block.
 typedef struct {
     uint32_t seq;
     NoU3_McuGains gains[NOU3_MCU_MOTORS];
+    uint32_t invert;         // NOU3_MCU_INVERT_*
 } NoU3_McuConfig;
 
 // Bits in NoU3_McuStatus.flags
 #define NOU3_MCU_FLAG_HOST_ALIVE 0x1u  // commands are arriving; motors enabled
 #define NOU3_MCU_FLAG_LED_ON     0x2u
+#define NOU3_MCU_FLAG_FAULT(n)   (0x100u << (n))  // motor n: runaway guard tripped
 
 // PY32 -> ESP32
 typedef struct {
@@ -130,14 +149,17 @@ typedef struct {
     uint32_t flags;          // NOU3_MCU_FLAG_*
     uint32_t echo;           // copy of the last accepted command.echo
     int32_t position[NOU3_MCU_MOTORS];  // encoder counts since the PY32 booted
-                             // (4 per encoder cycle); counts up while the
-                             // motor is driven with a positive output
+                             // (4 per encoder cycle). Should count up while
+                             // the motor is driven with a positive output;
+                             // NOU3_MCU_INVERT_ENCODER is there for when it
+                             // does not
     uint32_t shunt[NOU3_MCU_MOTORS];    // shunt reading, averaged over whole
                              // PWM cycles; see NOU3_MCU_SHUNT_AMPS_PER_COUNT
     int32_t velocity[NOU3_MCU_MOTORS];  // encoder speed in counts/second,
                              // smoothed over roughly 30 ms
     int16_t output[NOU3_MCU_MOTORS];    // output being applied right now,
                              // +-NOU3_MCU_MOTOR_FULL, whatever the mode
+                             // (before NOU3_MCU_INVERT_MOTOR)
 } NoU3_McuStatus;
 
 typedef struct {
