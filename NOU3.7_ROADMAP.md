@@ -200,7 +200,7 @@ Bring-up checklist for the first board:
 - [x] `echo` tracks the counter, `loops` keeps climbing, PY32 uptime advances
       in step with the ESP32's clock (so the 24 MHz trim is right).
 - [x] LED on / off / blink commands are reflected in the reported LED state.
-- [ ] Look at the two yellow LEDs: 1 Hz blink by default, follows commands.
+- [x] The two yellow LEDs look right (2026-12-11, by eye).
 - [x] Debug port ID is `0x0BC11477` on both; a second boot does not re-program.
 - [x] Core reset works, and reset-and-halt stops the core exactly on its reset
       vector (PC = `Reset_Handler`), so the flash path never runs old firmware.
@@ -211,6 +211,17 @@ Bring-up checklist for the first board:
       4.3 ms, which works out to an SWD clock near 400 kHz.
 - [ ] Pull power mid-flash; confirm the next boot recovers.
 - [ ] Run the existing examples on a NoU3.6 to confirm nothing regressed.
+      Partly done (2026-12-11, USB power only, 4.8 V, N20 on port 1): the
+      board is detected as PCA9685 hardware, `begin()` takes 16 ms, the motor
+      MCUs report not ready, the IMU reads, the 3.7-only calls do nothing,
+      and MotorParty, NoU3_Encoder, both PestoLink examples and print_IMUs
+      boot and print. Then the N20 with encoder on port 2: drives both
+      ways (about 5,600 counts/s at 4.8 V), brake stops in ~165 counts and
+      coast in ~1,380, `setInverted()`, `setEncoderInverted()` and
+      `resetPosition()` work. A positive output counts down, the same sign
+      as this motor gave on the 3.7. Not checked: the spin direction by eye
+      on both boards (the sign alone cannot tell "both the same" from "motor
+      and encoder both swapped"), battery power, and driving over PestoLink.
 
 Note for testing: after an upload over the ROM USB port the ESP32-S3 stays in
 download mode; press RESET (or use esptool `--after watchdog-reset`) to start
