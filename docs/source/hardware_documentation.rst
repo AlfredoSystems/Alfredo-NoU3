@@ -11,7 +11,7 @@ Overview
 * USB-C for reliable code upload
 * Four easy-to-use servo ports (which can be increased to a max of six)
 * Qwiic compatible!
-* Rated for 4.5V to 12.8V through the 5.5mm DC barrel jack (2S or 3S LiPo).
+* Rated for 4.5V to 12.8V through the 5.5mm DC barrel jack (2S LiPo max recommended).
 
 .. image:: images/nou3-top.jpg
 
